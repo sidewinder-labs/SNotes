@@ -1,0 +1,2 @@
+FlowNotes server running at: http://localhost:8085/
+127.0.0.1 - - [09/Jul/2026 20:23:09] "GET /sw.js HTTP/1.1" 200 -

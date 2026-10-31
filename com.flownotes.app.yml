@@ -1,0 +1,39 @@
+app-id: com.flownotes.app
+runtime: org.gnome.Platform
+runtime-version: '49'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: snotes
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --share=network
+  - --env=WEBKIT_DISABLE_DMABUF_RENDERER=1
+  - --env=WEBKIT_DISABLE_COMPOSITING_MODE=1
+modules:
+  - name: snotes
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      build-args:
+        - --share=network   # local build only: lets cargo download crates
+      env:
+        CARGO_HOME: /run/build/snotes/cargo
+    build-commands:
+      - mkdir -p dist && cp index.html app.js styles.css sw.js manifest.json logo.svg dist/
+      - cargo build --release --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+      - install -Dm755 src-tauri/target/release/snotes /app/bin/snotes
+      - install -Dm644 logo.svg /app/share/icons/hicolor/scalable/apps/com.flownotes.app.svg
+      - install -Dm644 com.flownotes.app.desktop /app/share/applications/com.flownotes.app.desktop
+    sources:
+      - type: dir
+        path: .
+        skip:
+          - src-tauri/target
+          - node_modules
+          - .flatpak-builder
+          - build-dir
+          - agent_conversation

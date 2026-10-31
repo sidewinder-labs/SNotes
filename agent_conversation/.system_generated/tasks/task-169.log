@@ -1,0 +1,12 @@
+FlowNotes server running at: http://localhost:8085/
+127.0.0.1 - - [12/Jul/2026 12:50:18] "GET / HTTP/1.1" 200 -
+127.0.0.1 - - [12/Jul/2026 12:50:18] "GET /styles.css HTTP/1.1" 200 -
+127.0.0.1 - - [12/Jul/2026 12:50:18] "GET /app.js HTTP/1.1" 200 -
+127.0.0.1 - - [12/Jul/2026 12:50:19] "GET /logo.svg HTTP/1.1" 200 -
+127.0.0.1 - - [12/Jul/2026 12:50:19] "GET /sw.js HTTP/1.1" 200 -
+127.0.0.1 - - [12/Jul/2026 12:50:19] "GET / HTTP/1.1" 200 -
+127.0.0.1 - - [12/Jul/2026 12:50:19] "GET /index.html HTTP/1.1" 200 -
+127.0.0.1 - - [12/Jul/2026 12:50:19] "GET /styles.css HTTP/1.1" 200 -
+127.0.0.1 - - [12/Jul/2026 12:50:19] "GET /app.js HTTP/1.1" 200 -
+127.0.0.1 - - [12/Jul/2026 12:50:19] "GET /logo.svg HTTP/1.1" 200 -
+127.0.0.1 - - [12/Jul/2026 12:50:19] "GET /manifest.json HTTP/1.1" 200 -

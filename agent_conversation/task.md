@@ -1,0 +1,26 @@
+# Implementation Tasks - FlowNotes Sprint & Filtering
+
+- [x] Create project directories and setup development server (`server.py`)
+- [x] Implement UI design system and stylesheet (`styles.css`)
+- [x] Create core HTML structure (`index.html`)
+- [x] Implement main ESM Javascript application logic (`app.js`)
+- [x] Implement Progressive Web App (PWA) Offline capabilities
+- [x] Configure Tauri Desktop App Wrapper
+- [x] Configure Capacitor Mobile App Wrapper
+- [x] Verify PWA installation and build configuration files
+- [ ] Implement Sprint Data Structures & Graph Propagation Algorithm
+  - [ ] Add `sprints` to flow models in state
+  - [ ] Implement `computeSprintsAndMembership()` for connected components, auto-sprints, and downstream BFS propagation
+  - [ ] Implement sprint status inheritance logic
+  - [ ] Implement Backlog and Archive classification logic
+- [ ] Implement Canvas Mode Filters & View Switching
+  - [ ] Add Canvas Sprints/Backlog/Archive sub-view filters in DOM
+  - [ ] Add Group/Category and Status dropdown filters in Sprints sub-view
+  - [ ] Update Canvas rendering to filter visible notes and only draw connections between visible notes
+- [ ] Implement Kanban Mode Sprint Selection & Card Selection Actions
+  - [ ] Implement dropdown menu to switch between Sprints (grouped by Category/Group), Backlog, and Archive
+  - [ ] Implement Kanban card selection checkboxes
+  - [ ] Add floating actions bar for "Add to Sprint" / "Create New Sprint"
+  - [ ] Add overlay modal for "Create New Sprint" inputs
+- [ ] Verify sprint propagation, status inheritance, backlog/archive logic, and filters
+- [ ] Update walkthrough.md and verify all features
