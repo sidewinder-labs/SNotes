@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>FlowNotes - Canvas & Kanban Organizer</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="#58a6ff">
+  <link rel="icon" type="image/svg+xml" href="logo.svg">
+  <link rel="apple-touch-icon" href="logo.svg">
+</head>
+<body>
+  <div class="app-container">
+    
+    <!-- Top Header -->
+    <header class="app-header">
+      <div class="logo-section">
+        <svg class="logo-icon" viewBox="0 0 24 24">
+          <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" />
+        </svg>
+        <h1>FlowNotes</h1>
+      </div>
+      
+      <div class="control-section">
+        <!-- Sidebar Toggle -->
+        <button id="toggle-sidebar-btn" class="btn" title="Manage Flows">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+            <line x1="9" y1="3" x2="9" y2="21" />
+          </svg>
+          Flows
+        </button>
+        
+        <!-- Active Flow Selection -->
+        <select id="flow-select" title="Active Flow"></select>
+        
+        <!-- Add New Sticky Note Button -->
+        <button id="add-note-btn" class="btn btn-primary">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+            <line x1="12" y1="5" x2="12" y2="19"></line>
+            <line x1="5" y1="12" x2="19" y2="12"></line>
+          </svg>
+          Add Note
+        </button>
+        
+        <!-- Mode Switcher -->
+        <div class="view-switch">
+          <button id="canvas-view-btn" class="switch-btn active">Canvas</button>
+          <button id="kanban-view-btn" class="switch-btn">Kanban</button>
+        </div>
+      </div>
+    </header>
+    
+    <!-- Canvas Mode Filter Bar -->
+    <div id="canvas-filter-bar" class="canvas-filter-bar">
+      <!-- Sub-view switcher: Sprints, Backlog, Archive -->
+      <div class="view-switch filter-subview">
+        <button id="subview-sprints-btn" class="switch-btn active">Sprints</button>
+        <button id="subview-backlog-btn" class="switch-btn">Backlog</button>
+        <button id="subview-archive-btn" class="switch-btn">Archive</button>
+      </div>
+      
+      <!-- Sprint filters (only visible when 'Sprints' sub-view is active) -->
+      <div id="sprint-filters-group" class="sprint-filters-group">
+        <select id="filter-group-select" title="Filter by Group">
+          <option value="all">All Groups</option>
+        </select>
+        <select id="filter-status-select" title="Filter by Status">
+          <option value="all">All Statuses</option>
+          <option value="open">Open</option>
+          <option value="in-progress">In Progress</option>
+          <option value="completed">Completed</option>
+        </select>
+      </div>
+    </div>
+    
+    <!-- Flows Sidebar (Drawer) -->
+    <aside id="flows-sidebar" class="flows-sidebar">
+      <div class="sidebar-header">
+        <span class="sidebar-title">My Flows / Sprints</span>
+        <button id="close-sidebar-btn" class="tool-btn" title="Close">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+      
+      <div id="flow-list" class="flow-list">
+        <!-- Rendered dynamically -->
+      </div>
+      
+      <div style="display: flex; gap: 8px; margin-top: 16px;">
+        <input type="text" id="new-flow-input" placeholder="New Flow name..." style="flex: 1; padding: 8px; border-radius: 6px; border: 1px solid var(--border-color); background: rgba(0,0,0,0.2); color: #fff; outline: none; font-size: 13px; font-family: var(--font-sans);">
+        <button id="create-flow-btn" class="btn" style="padding: 8px 12px;">Create</button>
+      </div>
+    </aside>
+    
+    <!-- Workspace area containing Canvas and Kanban Views -->
+    <main class="workspace">
+      
+      <!-- Canvas Mode View -->
+      <section id="canvas-view" class="workspace-view">
+        <div class="canvas-container" id="canvas-container">
+          <!-- Infinite grid background -->
+          <div class="canvas-grid" id="canvas-grid"></div>
+          
+          <!-- Transformable canvas content (zoom/pan target) -->
+          <div class="canvas-content" id="canvas-content">
+            
+            <!-- Connection arrows layer -->
+            <svg class="svg-connections-layer" id="connections-svg">
+              <defs>
+                <!-- Arrow Marker for lines -->
+                <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#58a6ff" />
+                </marker>
+                
+                <!-- Glowing effect -->
+                <filter id="svg-glow" x="-20%" y="-20%" width="140%" height="140%">
+                  <feGaussianBlur stdDeviation="2" result="blur" />
+                  <feMerge>
+                    <feMergeNode in="blur" />
+                    <feMergeNode in="SourceGraphic" />
+                  </feMerge>
+                </filter>
+              </defs>
+              
+              <!-- Connection paths rendered dynamically -->
+            </svg>
+            
+            <!-- Notes nodes rendered dynamically -->
+          </div>
+        </div>
+        
+        <!-- Canvas navigation HUD hint -->
+        <div class="canvas-hud">
+          <div class="hud-item">
+            <svg viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+            <span>Drag empty space to PAN</span>
+          </div>
+          <div class="hud-item">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 8v8M8 12h8"/></svg>
+            <span>Scroll Wheel to ZOOM</span>
+          </div>
+          <div class="hud-item">
+            <svg viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></svg>
+            <span>Port to Port to CONNECT</span>
+          </div>
+        </div>
+      </section>
+      
+      <!-- Kanban Mode View -->
+      <section id="kanban-view" class="workspace-view hidden">
+        <div class="kanban-subheader">
+          <div style="display: flex; align-items: center; gap: 10px;">
+            <label for="kanban-sprint-select" style="font-size: 14px; font-weight: 500; color: var(--text-secondary);">Sprint / View:</label>
+            <select id="kanban-sprint-select" style="min-width: 220px;"></select>
+          </div>
+        </div>
+        
+        <div class="kanban-board">
+          
+          <!-- Column: Open -->
+          <div class="kanban-column" data-status="open">
+            <div class="kanban-column-header">
+              <div class="column-title-group">
+                <span class="column-dot open"></span>
+                <h3>Open</h3>
+                <span class="card-count" id="count-open">0</span>
+              </div>
+              <button class="tool-btn add-column-note-btn" title="Add Note in Column">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                  <line x1="12" y1="5" x2="12" y2="19"></line>
+                  <line x1="5" y1="12" x2="19" y2="12"></line>
+                </svg>
+              </button>
+            </div>
+            <div class="kanban-card-list" id="list-open" data-status="open">
+              <!-- Rendered dynamically -->
+            </div>
+            <div style="padding: 10px 16px;">
+              <button class="add-kanban-task-btn add-column-note-btn" data-status="open">
+                + Add Task
+              </button>
+            </div>
+          </div>
+          
+          <!-- Column: In Progress -->
+          <div class="kanban-column" data-status="in-progress">
+            <div class="kanban-column-header">
+              <div class="column-title-group">
+                <span class="column-dot in-progress"></span>
+                <h3>In Progress</h3>
+                <span class="card-count" id="count-in-progress">0</span>
+              </div>
+              <button class="tool-btn add-column-note-btn" title="Add Note in Column">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                  <line x1="12" y1="5" x2="12" y2="19"></line>
+                  <line x1="5" y1="12" x2="19" y2="12"></line>
+                </svg>
+              </button>
+            </div>
+            <div class="kanban-card-list" id="list-in-progress" data-status="in-progress">
+              <!-- Rendered dynamically -->
+            </div>
+            <div style="padding: 10px 16px;">
+              <button class="add-kanban-task-btn add-column-note-btn" data-status="in-progress">
+                + Add Task
+              </button>
+            </div>
+          </div>
+          
+          <!-- Column: Completed -->
+          <div class="kanban-column" data-status="completed">
+            <div class="kanban-column-header">
+              <div class="column-title-group">
+                <span class="column-dot completed"></span>
+                <h3>Completed</h3>
+                <span class="card-count" id="count-completed">0</span>
+              </div>
+              <button class="tool-btn add-column-note-btn" title="Add Note in Column">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                  <line x1="12" y1="5" x2="12" y2="19"></line>
+                  <line x1="5" y1="12" x2="19" y2="12"></line>
+                </svg>
+              </button>
+            </div>
+            <div class="kanban-card-list" id="list-completed" data-status="completed">
+              <!-- Rendered dynamically -->
+            </div>
+            <div style="padding: 10px 16px;">
+              <button class="add-kanban-task-btn add-column-note-btn" data-status="completed">
+                + Add Task
+              </button>
+            </div>
+          </div>
+          
+        </div>
+      </section>
+      
+    </main>
+  </div>
+
+  <!-- Floating Selection Action Bar -->
+  <div id="floating-select-bar" class="floating-select-bar hidden">
+    <div class="select-bar-content">
+      <span id="selected-count-text">0 tasks selected</span>
+      <div class="select-bar-actions">
+        <select id="action-add-sprint" title="Add to Sprint">
+          <option value="" disabled selected>Add to existing sprint...</option>
+        </select>
+        <button id="action-create-sprint-btn" class="btn btn-primary">Create New Sprint</button>
+        <button id="action-edit-side-btn" class="btn hidden">Edit Side-by-Side</button>
+        <button id="action-clear-select-btn" class="btn">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Create Sprint Modal -->
+  <div id="create-sprint-modal" class="modal-overlay hidden">
+    <div class="modal-content glass">
+      <h3>Create New Sprint</h3>
+      <div class="form-group">
+        <label for="modal-sprint-name">Sprint Name</label>
+        <input type="text" id="modal-sprint-name" placeholder="e.g. Auth Implementation">
+      </div>
+      <div class="form-group">
+        <label for="modal-sprint-group">Group / Category</label>
+        <input type="text" id="modal-sprint-group" placeholder="e.g. Frontend Team (or leave empty)">
+      </div>
+      <div class="modal-footer">
+        <button id="modal-cancel-btn" class="btn">Cancel</button>
+        <button id="modal-submit-btn" class="btn btn-primary">Create</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Note Editor Fullscreen Modal -->
+  <div id="note-editor-modal" class="modal-overlay hidden">
+    <div class="note-editor-container glass">
+      <div class="note-editor-modal-header">
+        <h2 id="note-editor-modal-title">Edit Note(s)</h2>
+        <button id="close-editor-modal-btn" class="tool-btn" title="Close Editor">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+      <div id="note-editor-grid" class="note-editor-grid">
+        <!-- Editor panes injected here -->
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="app.js"></script>
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('sw.js')
+          .then(reg => console.log('Service Worker registered successfully!', reg.scope))
+          .catch(err => console.error('Service Worker registration failed:', err));
+      });
+    }
+  </script>
+</body>
+</html>

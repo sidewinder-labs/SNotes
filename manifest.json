@@ -1,0 +1,18 @@
+{
+  "name": "FlowNotes Canvas & Kanban Organizer",
+  "short_name": "FlowNotes",
+  "description": "Cross-platform note-taking and organizing app featuring Canvas nodes and Kanban sprint boards.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#08090c",
+  "theme_color": "#58a6ff",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "./logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=SNotes
+Comment=Canvas & Kanban note organizer
+Exec=snotes
+Icon=com.flownotes.app
+Terminal=false
+Type=Application
+Categories=Office;Utility;

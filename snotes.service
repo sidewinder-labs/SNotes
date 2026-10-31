@@ -1,0 +1,13 @@
+[Unit]
+Description=SNotes Local Web Server
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/evan/Documents/1.Projects/SNotes
+ExecStart=/usr/bin/python3 /home/evan/Documents/1.Projects/SNotes/server.py 8085
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
