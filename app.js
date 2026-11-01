@@ -13,102 +13,18 @@ let state = {
   flows: [
     {
       id: DEFAULT_FLOW_ID,
-      name: 'Sprint Workspace',
-      notes: [
-        {
-          id: 'note-1',
-          title: 'Design Wireframes',
-          content: '# Wireframe Checklist\n- [x] Glassmorphic UI\n- [x] Infinite Sketch Canvas\n- [ ] Mobile gestures\n\nUse `Draw` tab to sketch ideas or `Preview` to view formatted Markdown!',
-          contentType: 'markdown',
-          mdViewMode: 'preview',
-          bgColor: 'hsla(270, 65%, 25%, 0.6)',
-          fontColor: '#f0f6fc',
-          fontSize: '14px',
-          status: 'completed',
-          x: 100,
-          y: 200,
-          drawing: { strokes: [], zoom: 1, panX: 0, panY: 0 },
-          activeTab: 'text'
-        },
-        {
-          id: 'note-2',
-          title: 'Implement Canvas Mode',
-          content: 'Develop infinite grid panning, zooming, and card coordinates.\nAdd SVG connection layers.',
-          contentType: 'text',
-          bgColor: 'hsla(210, 70%, 25%, 0.6)',
-          fontColor: '#f0f6fc',
-          fontSize: '14px',
-          status: 'in-progress',
-          x: 480,
-          y: 80,
-          drawing: { strokes: [], zoom: 1, panX: 0, panY: 0 },
-          activeTab: 'text'
-        },
-        {
-          id: 'note-3',
-          title: 'Implement Kanban Mode',
-          content: 'Build columns for Open, In Progress, and Completed.\nSync card drag and drop with Canvas.',
-          contentType: 'text',
-          bgColor: 'hsla(25, 75%, 25%, 0.6)',
-          fontColor: '#e2e8f0',
-          fontSize: '14px',
-          status: 'open',
-          x: 480,
-          y: 350,
-          drawing: { strokes: [], zoom: 1, panX: 0, panY: 0 },
-          activeTab: 'text'
-        },
-        {
-          id: 'note-4',
-          title: 'Review and Polish App',
-          content: 'Verify localstorage persistence.\nAdd subtle animations and glowing states.',
-          contentType: 'text',
-          bgColor: 'hsla(140, 60%, 22%, 0.6)',
-          fontColor: '#f0f6fc',
-          fontSize: '14px',
-          status: 'open',
-          x: 850,
-          y: 220,
-          drawing: { strokes: [], zoom: 1, panX: 0, panY: 0 },
-          activeTab: 'text'
-        },
-        {
-          id: 'note-5',
-          title: 'Backlog Item A',
-          content: 'This task is isolated. It resides in the Backlog.',
-          contentType: 'text',
-          bgColor: 'hsla(220, 15%, 15%, 0.6)',
-          fontColor: '#f0f6fc',
-          fontSize: '14px',
-          status: 'open',
-          x: 100,
-          y: 500,
-          drawing: { strokes: [], zoom: 1, panX: 0, panY: 0 },
-          activeTab: 'text'
-        }
-      ],
-      connections: [
-        { id: 'conn-1', from: 'note-1', to: 'note-2' },
-        { id: 'conn-2', from: 'note-1', to: 'note-3' },
-        { id: 'conn-3', from: 'note-2', to: 'note-4' },
-        { id: 'conn-4', from: 'note-3', to: 'note-4' }
-      ],
-      sprints: [
-        {
-          id: 'sprint-demo-1',
-          name: 'Core Implementation',
-          category: 'Engineering',
-          explicitNoteIds: ['note-2', 'note-3']
-        }
-      ]
+      name: 'Default Workspace',
+      notes: [],
+      connections: [],
+      sprints: []
     }
   ],
   activeFlowId: DEFAULT_FLOW_ID,
   currentView: 'canvas',
-  canvasSubView: 'sprints',
+  canvasSubView: 'backlog',
   canvasGroupFilter: 'all',
   canvasStatusFilter: 'all',
-  kanbanActiveView: 'sprint-sprint-demo-1',
+  kanbanActiveView: 'backlog',
   panX: window.innerWidth / 2 - 450,
   panY: window.innerHeight / 2 - 250,
   zoom: 1.0,
@@ -197,24 +113,57 @@ window.addEventListener('beforeunload', () => {
   if (saveTimeout) flushToLocalStorage();
 });
 
+const LEGACY_DEMO_NOTE_TITLES = {
+  'note-1': 'Design Wireframes',
+  'note-2': 'Implement Canvas Mode',
+  'note-3': 'Implement Kanban Mode',
+  'note-4': 'Review and Polish App',
+  'note-5': 'Backlog Item A'
+};
+const LEGACY_DEMO_CONN_IDS = new Set(['conn-1', 'conn-2', 'conn-3', 'conn-4']);
+
 function loadFromLocalStorage() {
   const saved = localStorage.getItem('flow_notes_state');
   if (saved) {
     try {
       const parsed = JSON.parse(saved);
+      let cleanedDemo = false;
       if (Array.isArray(parsed.flows) && parsed.flows.length > 0) {
+        parsed.flows.forEach(flow => {
+          if (Array.isArray(flow.notes)) {
+            const beforeNotes = flow.notes.length;
+            flow.notes = flow.notes.filter(n => !(n && LEGACY_DEMO_NOTE_TITLES[n.id] === n.title));
+            if (flow.notes.length !== beforeNotes) cleanedDemo = true;
+          }
+          if (Array.isArray(flow.connections)) {
+            flow.connections = flow.connections.filter(c => c && !LEGACY_DEMO_CONN_IDS.has(c.id));
+          }
+          if (Array.isArray(flow.sprints)) {
+            flow.sprints = flow.sprints.filter(s => s && s.id !== 'sprint-demo-1');
+          }
+        });
         state.flows = parsed.flows;
       }
       state.activeFlowId = parsed.activeFlowId || state.activeFlowId;
       state.currentView = parsed.currentView || state.currentView;
-      state.canvasSubView = parsed.canvasSubView || 'sprints';
+      state.canvasSubView = parsed.canvasSubView || 'backlog';
       state.canvasGroupFilter = parsed.canvasGroupFilter || 'all';
       state.canvasStatusFilter = parsed.canvasStatusFilter || 'all';
-      state.kanbanActiveView = parsed.kanbanActiveView || 'sprint-sprint-demo-1';
+      state.kanbanActiveView = (!parsed.kanbanActiveView || parsed.kanbanActiveView === 'sprint-sprint-demo-1')
+        ? 'backlog'
+        : parsed.kanbanActiveView;
       state.panX = parsed.panX !== undefined ? parsed.panX : state.panX;
       state.panY = parsed.panY !== undefined ? parsed.panY : state.panY;
       state.zoom = parsed.zoom !== undefined ? parsed.zoom : state.zoom;
       state.sidebarOpen = parsed.sidebarOpen !== undefined ? parsed.sidebarOpen : state.sidebarOpen;
+
+      const activeFlow = getActiveFlow();
+      if (activeFlow && (!activeFlow.sprints || activeFlow.sprints.length === 0) && state.canvasSubView === 'sprints') {
+        state.canvasSubView = 'backlog';
+      }
+      if (cleanedDemo) {
+        flushToLocalStorage();
+      }
     } catch (e) {
       console.error('Failed to parse localStorage state:', e);
     }

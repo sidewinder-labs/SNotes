@@ -50,15 +50,19 @@ docker run --rm \
     echo "--> [3/4] Building Linux packages (.deb & AppImage)..."
     export APPIMAGE_EXTRACT_AND_RUN=1
     export NO_STRIP=true
-    cargo tauri build --bundles deb,appimage || cargo tauri build --bundles deb
+    if [ ! -f /workspace/releases/SNotes_1.0.0_amd64.AppImage ] || [ ! -f /workspace/releases/SNotes_1.0.0_amd64.deb ]; then
+      cargo tauri build --bundles deb,appimage || cargo tauri build --bundles deb
+      mkdir -p /workspace/releases
+      find src-tauri/target/release/bundle -type f \( -name "*.AppImage" -o -name "*.deb" -o -name "*.rpm" \) -exec cp -v {} /workspace/releases/ \; || true
+    fi
 
     echo "--> [4/4] Building Windows NSIS Installer (.exe)..."
-    cargo tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc --bundles nsis || cargo tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc
+    if [ ! -f /workspace/releases/SNotes_1.0.0_x64-setup.exe ]; then
+      cargo tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc || \
+      (sleep 3 && cargo tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc)
+      find src-tauri/target/x86_64-pc-windows-msvc/release/bundle -type f \( -name "*.exe" -o -name "*.msi" \) -exec cp -v {} /workspace/releases/ \; || true
+    fi
 
-    echo "--> Copying artifacts to /workspace/releases/ ..."
-    mkdir -p /workspace/releases
-    find src-tauri/target/release/bundle -type f \( -name "*.AppImage" -o -name "*.deb" -o -name "*.rpm" \) -exec cp -v {} /workspace/releases/ \; || true
-    find src-tauri/target/x86_64-pc-windows-msvc/release/bundle -type f \( -name "*.exe" -o -name "*.msi" \) -exec cp -v {} /workspace/releases/ \; || true
     chown -R "'"$(id -u):$(id -g)"'" /workspace/releases /workspace/dist /workspace/src-tauri/target || true
   '
 else
@@ -92,6 +96,7 @@ if command -v flatpak >/dev/null 2>&1 && [ -f src-tauri/target/release/snotes ];
   fi
 fi
 
+if [ ! -f releases/SNotes_1.0.0_android.apk ]; then
 echo "--> [6/6] Building Android APK (SNotes_1.0.0_android.apk) via Docker..."
 docker run --rm \
   -v "$PWD:/workspace" \
@@ -129,17 +134,22 @@ docker run --rm \
       npx cap sync android
     fi
 
+    sed -i "s/gradle-8.2.1-all.zip/gradle-8.2.1-bin.zip/g; s/networkTimeout=10000/networkTimeout=120000/g" android/gradle/wrapper/gradle-wrapper.properties || true
+
     # Copy custom app icons from src-tauri/icons/android into the Capacitor Android res folder
     cp -rf src-tauri/icons/android/mipmap-* android/app/src/main/res/ 2>/dev/null || true
     cp -rf src-tauri/icons/android/values/* android/app/src/main/res/values/ 2>/dev/null || true
 
     cd android
     chmod +x gradlew
-    ./gradlew assembleDebug --no-daemon
+    ./gradlew assembleDebug --no-daemon || (sleep 3 && ./gradlew assembleDebug --no-daemon)
 
     cp -v app/build/outputs/apk/debug/app-debug.apk /workspace/releases/SNotes_1.0.0_android.apk
     chown -R "'"$(id -u):$(id -g)"'" /workspace/releases /workspace/android /workspace/node_modules /workspace/package-lock.json || true
   '
+else
+  echo "--> [6/6] Android APK already present in ./releases/, skipping..."
+fi
 
 echo ""
 echo "=========================================="
