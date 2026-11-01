@@ -50,18 +50,10 @@ docker run --rm \
     echo "--> [3/4] Building Linux packages (.deb & AppImage)..."
     export APPIMAGE_EXTRACT_AND_RUN=1
     export NO_STRIP=true
-    if [ ! -f src-tauri/target/release/bundle/appimage/SNotes_1.0.0_amd64.AppImage ]; then
-      cargo tauri build --bundles deb,appimage || cargo tauri build --bundles deb
-    else
-      echo "Linux AppImage & Deb already built, skipping to Windows build..."
-    fi
+    cargo tauri build --bundles deb,appimage || cargo tauri build --bundles deb
 
     echo "--> [4/4] Building Windows NSIS Installer (.exe)..."
-    if [ ! -f src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/SNotes_1.0.0_x64-setup.exe ]; then
-      cargo tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc --bundles nsis || cargo tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc
-    else
-      echo "Windows NSIS Installer already built, skipping..."
-    fi
+    cargo tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc --bundles nsis || cargo tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc
 
     echo "--> Copying artifacts to /workspace/releases/ ..."
     mkdir -p /workspace/releases

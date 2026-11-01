@@ -4,6 +4,7 @@
 */
 
 @import url('https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&display=swap');
 
 :root {
   /* Color System */
@@ -30,6 +31,7 @@
   
   --glass-blur: blur(12px);
   --font-sans: 'Outfit', -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   
   /* Status Colors */
   --status-open-bg: hsla(250, 60%, 25%, 0.4);
@@ -180,7 +182,7 @@ select {
   transition: border-color 0.2s;
 }
 
-select option {
+select option, select optgroup {
   background-color: #161b22;
   color: #e6edf3;
 }
@@ -357,8 +359,8 @@ select:focus {
 /* NOTE NODE STYLING (Sticky notes) */
 .note-node {
   position: absolute;
-  width: 280px;
-  height: 320px;
+  width: 300px;
+  height: 340px;
   background: var(--bg-card);
   backdrop-filter: var(--glass-blur);
   -webkit-backdrop-filter: var(--glass-blur);
@@ -369,7 +371,7 @@ select:focus {
   flex-direction: column;
   z-index: 5;
   transition: border-color 0.2s, box-shadow 0.2s;
-  overflow: visible; /* to allow port handles */
+  overflow: visible;
   touch-action: none;
 }
 
@@ -391,14 +393,14 @@ select:focus {
 
 /* Note Header */
 .note-header {
-  padding: 8px 12px;
-  background: rgba(0, 0, 0, 0.2);
+  padding: 8px 10px;
+  background: rgba(0, 0, 0, 0.25);
   border-bottom: 1px solid var(--border-color);
   border-top-left-radius: 10px;
   border-top-right-radius: 10px;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   cursor: move;
   touch-action: none;
 }
@@ -411,8 +413,8 @@ select:focus {
 }
 
 .drag-handle svg {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
   fill: currentColor;
 }
 
@@ -432,7 +434,7 @@ select:focus {
 .note-header-controls {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
 }
 
 /* Toolbar inside note content */
@@ -441,15 +443,17 @@ select:focus {
   justify-content: space-between;
   align-items: center;
   padding: 4px 8px;
-  background: rgba(0, 0, 0, 0.1);
+  background: rgba(0, 0, 0, 0.14);
   border-bottom: 1px solid var(--border-color);
   font-size: 11px;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .toolbar-group {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
 }
 
 .note-mode-tab {
@@ -462,30 +466,60 @@ select:focus {
   font-weight: 500;
   font-size: 11px;
   font-family: var(--font-sans);
+  transition: all 0.15s;
+}
+
+.note-mode-tab:hover {
+  color: var(--text-primary);
 }
 
 .note-mode-tab.active {
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(88, 166, 255, 0.18);
+  color: var(--color-primary);
+}
+
+.mini-select {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  font-size: 10px;
+  padding: 2px 4px;
+  color: var(--text-secondary);
+  max-width: 96px;
+  text-overflow: ellipsis;
+}
+
+.mini-select:hover, .mini-select:focus {
   color: var(--text-primary);
+  border-color: var(--color-primary);
 }
 
 /* Control tools */
 .tool-btn {
   background: transparent;
-  border: none;
+  border: 1px solid transparent;
   color: var(--text-secondary);
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 4px;
-  border-radius: 4px;
+  border-radius: 5px;
   transition: all 0.15s;
+  font-size: 11px;
+  font-family: var(--font-sans);
+  gap: 4px;
 }
 
 .tool-btn:hover {
   background: rgba(255, 255, 255, 0.08);
   color: var(--text-primary);
+}
+
+.tool-btn.active {
+  background: rgba(88, 166, 255, 0.2);
+  color: var(--color-primary);
+  border-color: rgba(88, 166, 255, 0.45);
 }
 
 .color-dot {
@@ -534,37 +568,220 @@ select:focus {
   flex-direction: column;
 }
 
-.note-textarea {
+/* Subbar for Markdown Edit/Preview & Code Copy */
+.text-mode-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px;
+  background: rgba(0, 0, 0, 0.22);
+  border-bottom: 1px solid var(--border-color);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.lang-badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--color-primary);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  font-weight: 600;
+}
+
+/* Layered Syntax Highlighting Editor */
+.code-editor-container {
+  position: relative;
+  flex: 1;
   width: 100%;
   height: 100%;
-  background: transparent;
-  border: none;
-  resize: none;
-  outline: none;
-  padding: 12px;
-  color: var(--text-primary);
-  font-family: var(--font-sans);
-  font-size: 13px;
-  line-height: 1.5;
-  user-select: text;
+  overflow: hidden;
 }
 
-/* Brush panel inside sketch */
-.sketch-toolbar {
-  display: flex;
-  gap: 8px;
-  padding: 4px 8px;
-  background: rgba(0, 0, 0, 0.15);
-  border-bottom: 1px solid var(--border-color);
-  align-items: center;
-}
-
-.sketch-canvas-container {
+.note-textarea,
+.syntax-highlight-layer {
   position: absolute;
   top: 0;
   left: 0;
   width: 100%;
   height: 100%;
+  margin: 0;
+  padding: 12px;
+  border: none;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.55;
+  tab-size: 2;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.code-editor-container.is-code .note-textarea,
+.code-editor-container.is-code .syntax-highlight-layer {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.syntax-highlight-layer {
+  pointer-events: none;
+  z-index: 1;
+  color: var(--text-primary);
+  user-select: none;
+}
+
+.note-textarea {
+  z-index: 2;
+  background: transparent;
+  resize: none;
+  outline: none;
+  color: var(--text-primary);
+  caret-color: var(--color-primary);
+  user-select: text;
+}
+
+.code-editor-container.has-highlight .note-textarea {
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: #fff;
+}
+
+/* Syntax Token Palette (GitHub Dark inspired) */
+.tok-kw { color: #ff7b72; font-weight: 600; }
+.tok-str { color: #a5d6ff; }
+.tok-com { color: #8b949e; font-style: italic; }
+.tok-num { color: #79c0ff; }
+.tok-fn { color: #d2a8ff; }
+.tok-var { color: #ffa657; }
+.tok-type { color: #7ee787; }
+.tok-op { color: #ff7b72; }
+.tok-md-h { color: #58a6ff; font-weight: 700; }
+.tok-md-code { color: #7ee787; background: rgba(110, 118, 129, 0.2); border-radius: 3px; }
+.tok-md-quote { color: #8b949e; font-style: italic; }
+.tok-md-list { color: #ffa657; font-weight: 700; }
+.tok-md-link { color: #a5d6ff; text-decoration: underline; }
+.tok-md-bold { color: #f0f6fc; font-weight: 700; }
+
+/* Rendered Markdown View */
+.markdown-preview-pane {
+  flex: 1;
+  padding: 12px 14px;
+  overflow-y: auto;
+  user-select: text;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-primary);
+}
+
+.markdown-preview-pane h1,
+.markdown-preview-pane h2,
+.markdown-preview-pane h3,
+.markdown-preview-pane h4 {
+  color: #fff;
+  margin: 10px 0 6px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.markdown-preview-pane h1 { font-size: 1.35em; border-bottom: 1px solid var(--border-color); padding-bottom: 4px; }
+.markdown-preview-pane h2 { font-size: 1.2em; border-bottom: 1px solid var(--border-color); padding-bottom: 3px; }
+.markdown-preview-pane h3 { font-size: 1.08em; }
+.markdown-preview-pane p { margin: 6px 0; }
+.markdown-preview-pane ul,
+.markdown-preview-pane ol {
+  margin: 6px 0 6px 20px;
+}
+.markdown-preview-pane li { margin: 3px 0; }
+.markdown-preview-pane code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  background: rgba(110, 118, 129, 0.25);
+  padding: 2px 5px;
+  border-radius: 4px;
+  color: #7ee787;
+}
+.markdown-preview-pane pre {
+  background: rgba(13, 17, 23, 0.75);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 10px;
+  overflow-x: auto;
+  margin: 8px 0;
+}
+.markdown-preview-pane pre code {
+  background: transparent;
+  padding: 0;
+  color: var(--text-primary);
+  font-size: 12px;
+}
+.markdown-preview-pane blockquote {
+  border-left: 3px solid var(--color-primary);
+  padding-left: 10px;
+  color: var(--text-secondary);
+  margin: 8px 0;
+  font-style: italic;
+}
+.markdown-preview-pane hr {
+  border: none;
+  border-top: 1px solid var(--border-color);
+  margin: 10px 0;
+}
+.markdown-preview-pane a {
+  color: var(--color-primary);
+  text-decoration: underline;
+}
+.markdown-preview-pane .md-task-item {
+  list-style: none;
+  margin-left: -16px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Sketch Toolbar & Canvas inside Note */
+.sketch-toolbar {
+  display: flex;
+  gap: 6px;
+  padding: 5px 8px;
+  background: rgba(0, 0, 0, 0.2);
+  border-bottom: 1px solid var(--border-color);
+  align-items: center;
+  flex-wrap: wrap;
+  z-index: 5;
+}
+
+.sketch-tools-group {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  background: rgba(255, 255, 255, 0.03);
+  padding: 2px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+}
+
+.sketch-zoom-badge {
+  font-size: 10px;
+  color: var(--text-secondary);
+  padding: 2px 5px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-family: var(--font-mono);
+}
+.sketch-zoom-badge:hover {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.sketch-canvas-container {
+  position: relative;
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.06) 1px, transparent 1px);
+  background-size: 16px 16px;
 }
 
 .sketch-canvas {
@@ -575,6 +792,16 @@ select:focus {
   touch-action: none;
 }
 
+.sketch-canvas.tool-pan {
+  cursor: grab;
+}
+.sketch-canvas.tool-pan:active {
+  cursor: grabbing;
+}
+.sketch-canvas.tool-eraser {
+  cursor: cell;
+}
+
 .note-node.drawing-active {
   cursor: crosshair;
 }
@@ -583,19 +810,25 @@ select:focus {
 .brush-color-picker {
   display: flex;
   gap: 4px;
+  align-items: center;
 }
 
 .brush-color-btn {
-  width: 12px;
-  height: 12px;
+  width: 13px;
+  height: 13px;
   border-radius: 50%;
   cursor: pointer;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  transition: transform 0.1s;
+}
+
+.brush-color-btn:hover {
+  transform: scale(1.15);
 }
 
 .brush-color-btn.active {
-  border: 1px solid #fff;
-  box-shadow: 0 0 4px #fff;
+  border: 1.5px solid #fff;
+  box-shadow: 0 0 5px #fff;
 }
 
 /* Status selection indicator */
@@ -775,11 +1008,24 @@ select:focus {
   color: var(--text-secondary);
   line-height: 1.4;
   word-break: break-word;
-  max-height: 4.2em; /* ~3 lines */
+  max-height: 4.5em;
   overflow: hidden;
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
+}
+
+.kanban-card-code-preview {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 6px 8px;
+  max-height: 5.2em;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .kanban-sketch-preview {
@@ -796,11 +1042,14 @@ select:focus {
   justify-content: space-between;
   align-items: center;
   margin-top: 4px;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .kanban-card-actions {
   display: flex;
-  gap: 8px;
+  align-items: center;
+  gap: 6px;
 }
 
 /* Kanban add button inside column */
@@ -1261,7 +1510,14 @@ select:focus {
 }
 .note-editor-pane .note-toolbar {
   flex-shrink: 0;
+  padding: 6px 12px;
+  font-size: 12px;
   border-bottom: 1px solid var(--border-color);
+}
+.note-editor-pane .mini-select {
+  max-width: 160px;
+  font-size: 12px;
+  padding: 4px 8px;
 }
 .note-editor-pane .note-body {
   flex: 1;
@@ -1271,9 +1527,10 @@ select:focus {
 .note-editor-pane .note-textarea-wrapper {
   height: 100% !important;
 }
-.note-editor-pane .note-textarea {
-  flex: 1;
-  min-height: 0;
+.note-editor-pane .note-textarea,
+.note-editor-pane .syntax-highlight-layer,
+.note-editor-pane .markdown-preview-pane {
+  font-size: 14px;
 }
 .note-editor-pane .sketch-canvas {
   width: 100% !important;
