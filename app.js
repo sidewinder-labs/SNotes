@@ -1,14 +1,13 @@
 /**
  * FlowNotes - Application Controller
  * Handles state management, zoom/pan canvas, n8n-style node connections,
- * vector sketching, HTML5 drag-and-drop Kanban columns,
- * graph-based sprint propagation, backlog/archive separation, and filters.
+ * infinite vector sketching (with eraser, shapes, undo/redo, pan/zoom),
+ * syntax highlighting (Python, SQL, Bash, TypeScript, Markdown with Edit/Preview),
+ * HTML5 drag-and-drop Kanban columns, and moving notes between Sprints, Backlog, and Archive.
  */
 
 // --- Default State ---
 const DEFAULT_FLOW_ID = 'default-flow';
-const CANVAS_WIDTH_VIRTUAL = 300;
-const CANVAS_HEIGHT_VIRTUAL = 200;
 
 let state = {
   flows: [
@@ -19,66 +18,72 @@ let state = {
         {
           id: 'note-1',
           title: 'Design Wireframes',
-          content: 'Sketch layout ideas for Canvas and Kanban views.\nEnsure beautiful glassmorphic aesthetics!',
+          content: '# Wireframe Checklist\n- [x] Glassmorphic UI\n- [x] Infinite Sketch Canvas\n- [ ] Mobile gestures\n\nUse `Draw` tab to sketch ideas or `Preview` to view formatted Markdown!',
+          contentType: 'markdown',
+          mdViewMode: 'preview',
           bgColor: 'hsla(270, 65%, 25%, 0.6)',
           fontColor: '#f0f6fc',
           fontSize: '14px',
           status: 'completed',
           x: 100,
           y: 200,
-          drawing: { strokes: [] },
+          drawing: { strokes: [], zoom: 1, panX: 0, panY: 0 },
           activeTab: 'text'
         },
         {
           id: 'note-2',
           title: 'Implement Canvas Mode',
           content: 'Develop infinite grid panning, zooming, and card coordinates.\nAdd SVG connection layers.',
+          contentType: 'text',
           bgColor: 'hsla(210, 70%, 25%, 0.6)',
           fontColor: '#f0f6fc',
           fontSize: '14px',
           status: 'in-progress',
           x: 480,
           y: 80,
-          drawing: { strokes: [] },
+          drawing: { strokes: [], zoom: 1, panX: 0, panY: 0 },
           activeTab: 'text'
         },
         {
           id: 'note-3',
           title: 'Implement Kanban Mode',
           content: 'Build columns for Open, In Progress, and Completed.\nSync card drag and drop with Canvas.',
+          contentType: 'text',
           bgColor: 'hsla(25, 75%, 25%, 0.6)',
           fontColor: '#e2e8f0',
           fontSize: '14px',
           status: 'open',
           x: 480,
           y: 350,
-          drawing: { strokes: [] },
+          drawing: { strokes: [], zoom: 1, panX: 0, panY: 0 },
           activeTab: 'text'
         },
         {
           id: 'note-4',
           title: 'Review and Polish App',
           content: 'Verify localstorage persistence.\nAdd subtle animations and glowing states.',
+          contentType: 'text',
           bgColor: 'hsla(140, 60%, 22%, 0.6)',
           fontColor: '#f0f6fc',
           fontSize: '14px',
           status: 'open',
           x: 850,
           y: 220,
-          drawing: { strokes: [] },
+          drawing: { strokes: [], zoom: 1, panX: 0, panY: 0 },
           activeTab: 'text'
         },
         {
           id: 'note-5',
           title: 'Backlog Item A',
           content: 'This task is isolated. It resides in the Backlog.',
+          contentType: 'text',
           bgColor: 'hsla(220, 15%, 15%, 0.6)',
           fontColor: '#f0f6fc',
           fontSize: '14px',
           status: 'open',
           x: 100,
           y: 500,
-          drawing: { strokes: [] },
+          drawing: { strokes: [], zoom: 1, panX: 0, panY: 0 },
           activeTab: 'text'
         }
       ],
@@ -122,9 +127,18 @@ const STICKY_COLORS = [
   { name: 'Rose', bg: 'hsla(320, 60%, 25%, 0.6)' }
 ];
 
+const CONTENT_TYPES = [
+  { value: 'text', label: 'Plain Text' },
+  { value: 'markdown', label: 'Markdown (.md)' },
+  { value: 'python', label: 'Python (.py)' },
+  { value: 'sql', label: 'SQL (.sql)' },
+  { value: 'bash', label: 'Bash (.sh)' },
+  { value: 'typescript', label: 'TypeScript (.ts)' }
+];
+
 // Drawing context options
-const BRUSH_COLORS = ['#f0f6fc', '#58a6ff', '#3fb950', '#d29922', '#f85149', '#c9d1d9'];
-const BRUSH_SIZES = [2, 4, 8, 12];
+const BRUSH_COLORS = ['#f0f6fc', '#58a6ff', '#3fb950', '#d29922', '#f85149', '#d2a8ff', '#ffa657'];
+const BRUSH_SIZES = [1, 2, 4, 8, 14];
 
 // Active dragging states
 let dragNode = null;
@@ -207,9 +221,344 @@ function loadFromLocalStorage() {
   }
 }
 
-// Getters for currently active flow
 function getActiveFlow() {
   return state.flows.find(f => f.id === state.activeFlowId) || state.flows[0];
+}
+
+// --- Syntax Highlighting & Markdown Engine (Zero-Dependency, Offline-Ready) ---
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+const SYNTAX_RULES = {
+  python: new RegExp([
+    '(?<com>#[^\\n]*)',
+    '(?<str>"""[\\s\\S]*?"""|\'\'\'[\\s\\S]*?\'\'\'|"(?:\\\\.|[^"\\\\\\n])*"|\'(?:\\\\.|[^\'\\\\\\n])*\')',
+    '\\b(?<kw>def|class|return|if|elif|else|for|while|in|import|from|as|try|except|finally|with|yield|async|await|lambda|pass|break|continue|True|False|None|and|or|not|is|raise|global|nonlocal|assert|del)\\b',
+    '\\b(?<type>int|str|float|bool|list|dict|set|tuple|Optional|Any|List|Dict|Set|Tuple|self|cls)\\b',
+    '\\b(?<fn>[a-zA-Z_][a-zA-Z0-9_]*)(?=\\s*\\()',
+    '\\b(?<num>\\d+(?:\\.\\d+)?(?:e[+-]?\\d+)?)\\b'
+  ].join('|'), 'gm'),
+
+  sql: new RegExp([
+    '(?<com>--[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/)',
+    '(?<str>\'(?:\'\'|[^\'\\n])*\'|"(?:\\\\.|[^"\\\\\\n])*")',
+    '\\b(?<kw>SELECT|FROM|WHERE|INSERT|INTO|VALUES|UPDATE|SET|DELETE|CREATE|DROP|ALTER|TABLE|VIEW|INDEX|JOIN|INNER|LEFT|RIGHT|FULL|OUTER|CROSS|ON|AS|AND|OR|NOT|NULL|IS|IN|EXISTS|BETWEEN|LIKE|ILIKE|GROUP|BY|ORDER|ASC|DESC|HAVING|LIMIT|OFFSET|UNION|ALL|DISTINCT|CASE|WHEN|THEN|ELSE|END|WITH|PRIMARY|KEY|FOREIGN|REFERENCES|DEFAULT|CONSTRAINT|BEGIN|COMMIT|ROLLBACK|TRANSACTION|RETURNING)\\b',
+    '\\b(?<type>INT|INTEGER|BIGINT|SMALLINT|TEXT|VARCHAR|CHAR|BOOLEAN|BOOL|DATE|TIMESTAMP|TIMESTAMPTZ|NUMERIC|DECIMAL|FLOAT|REAL|DOUBLE|SERIAL|UUID|JSON|JSONB|BYTEA)\\b',
+    '\\b(?<fn>COUNT|SUM|AVG|MIN|MAX|COALESCE|NULLIF|CAST|CONCAT|SUBSTRING|TRIM|UPPER|LOWER|NOW|DATE_TRUNC|EXTRACT|ROW_NUMBER|RANK|DENSE_RANK|LEAD|LAG|OVER|PARTITION)\\b',
+    '\\b(?<num>\\d+(?:\\.\\d+)?)\\b'
+  ].join('|'), 'gim'),
+
+  bash: new RegExp([
+    '(?<com>#[^\\n]*)',
+    '(?<str>"(?:\\\\.|[^"\\\\])*?"|\'[^\'\\n]*\')',
+    '(?<var>\\$(?:\\{[a-zA-Z0-9_@#?*!-]+\\}|[a-zA-Z0-9_@#?*!-]+))',
+    '\\b(?<kw>if|then|else|elif|fi|for|in|do|done|while|until|case|esac|function|return|exit|local|export|readonly|declare|set|unset|shift|source|alias)\\b',
+    '\\b(?<fn>echo|printf|read|cd|pwd|ls|cp|mv|rm|mkdir|rmdir|touch|cat|grep|sed|awk|find|xargs|sort|uniq|wc|head|tail|cut|tr|chmod|chown|curl|wget|tar|gzip|git|docker|npm|node|python|python3|pip|cargo|flatpak|sudo|apt|apt-get|pacman|systemctl)\\b',
+    '\\b(?<num>\\d+)\\b'
+  ].join('|'), 'gm'),
+
+  typescript: new RegExp([
+    '(?<com>\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/)',
+    '(?<str>`(?:\\\\.|[^`\\\\])*`|"(?:\\\\.|[^"\\\\\\n])*"|\'(?:\\\\.|[^\'\\\\\\n])*\')',
+    '\\b(?<kw>const|let|var|function|return|if|else|for|while|do|switch|case|break|continue|default|try|catch|finally|throw|new|class|extends|implements|interface|type|enum|import|export|from|as|async|await|yield|typeof|instanceof|in|of|keyof|readonly|private|protected|public|static|abstract|true|false|null|undefined|void|this|super)\\b',
+    '\\b(?<type>string|number|boolean|any|unknown|never|object|symbol|bigint|Record|Partial|Required|Readonly|Pick|Omit|Promise|Array|Map|Set|Date|Error|RegExp|HTMLElement|Document|Window)\\b',
+    '\\b(?<fn>[a-zA-Z_$][a-zA-Z0-9_$]*)(?=\\s*\\()',
+    '\\b(?<num>0x[0-9a-fA-F]+|\\d+(?:\\.\\d+)?(?:e[+-]?\\d+)?)\\b'
+  ].join('|'), 'gm'),
+
+  markdown: new RegExp([
+    '(?<md_h>^#{1,6}\\s+[^\\n]*)',
+    '(?<md_code>```[\\s\\S]*?```|`[^`\\n]+`)',
+    '(?<md_quote>^>\\s+[^\\n]*)',
+    '(?<md_list>^\\s*(?:[-*+]|\\d+\\.)\\s+(?:\\[[ xX]\\]\\s+)?)',
+    '(?<md_bold>\\*\\*[^*\\n]+\\*\\*|__[^_\\n]+__)',
+    '(?<md_link>\\[[^\\]\\n]+\\]\\([^)\\n]+\\))'
+  ].join('|'), 'gm')
+};
+
+function highlightSyntax(code, lang) {
+  const text = String(code || '');
+  const regex = SYNTAX_RULES[lang];
+  if (!regex) {
+    return escapeHtml(text) + (text.endsWith('\n') ? ' ' : '');
+  }
+
+  regex.lastIndex = 0;
+  let result = '';
+  let lastIdx = 0;
+  let match;
+
+  while ((match = regex.exec(text)) !== null) {
+    if (match.index > lastIdx) {
+      result += escapeHtml(text.slice(lastIdx, match.index));
+    }
+    const groups = match.groups || {};
+    let cls = 'tok-kw';
+    if (groups.com !== undefined) cls = 'tok-com';
+    else if (groups.str !== undefined) cls = 'tok-str';
+    else if (groups.kw !== undefined) cls = 'tok-kw';
+    else if (groups.type !== undefined) cls = 'tok-type';
+    else if (groups.fn !== undefined) cls = 'tok-fn';
+    else if (groups.num !== undefined) cls = 'tok-num';
+    else if (groups.var !== undefined) cls = 'tok-var';
+    else if (groups.md_h !== undefined) cls = 'tok-md-h';
+    else if (groups.md_code !== undefined) cls = 'tok-md-code';
+    else if (groups.md_quote !== undefined) cls = 'tok-md-quote';
+    else if (groups.md_list !== undefined) cls = 'tok-md-list';
+    else if (groups.md_bold !== undefined) cls = 'tok-md-bold';
+    else if (groups.md_link !== undefined) cls = 'tok-md-link';
+
+    result += `<span class="${cls}">${escapeHtml(match[0])}</span>`;
+    lastIdx = regex.lastIndex;
+    if (match[0].length === 0) regex.lastIndex++;
+  }
+
+  if (lastIdx < text.length) {
+    result += escapeHtml(text.slice(lastIdx));
+  }
+
+  return result + (text.endsWith('\n') ? ' ' : '');
+}
+
+function renderInlineMarkdown(line) {
+  let html = escapeHtml(line);
+  // Inline code
+  html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
+  // Bold
+  html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  html = html.replace(/__([^_]+)__/g, '<strong>$1</strong>');
+  // Italic
+  html = html.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+  // Strikethrough
+  html = html.replace(/~~([^~]+)~~/g, '<del>$1</del>');
+  // Links
+  html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  return html;
+}
+
+function renderMarkdownHTML(md) {
+  const raw = String(md || '');
+  if (!raw.trim()) {
+    return '<p style="color: var(--text-muted); font-style: italic;">Empty Markdown note. Switch to Edit mode to write content.</p>';
+  }
+
+  const lines = raw.split('\n');
+  let html = '';
+  let inCodeBlock = false;
+  let codeBlockLang = '';
+  let codeBuffer = [];
+  let inList = null; // 'ul' | 'ol'
+
+  const closeList = () => {
+    if (inList) {
+      html += `</${inList}>`;
+      inList = null;
+    }
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+
+    if (line.trim().startsWith('```')) {
+      closeList();
+      if (!inCodeBlock) {
+        inCodeBlock = true;
+        codeBlockLang = line.trim().slice(3).trim().toLowerCase();
+        if (codeBlockLang === 'py') codeBlockLang = 'python';
+        if (codeBlockLang === 'sh' || codeBlockLang === 'shell') codeBlockLang = 'bash';
+        if (codeBlockLang === 'ts' || codeBlockLang === 'js' || codeBlockLang === 'javascript') codeBlockLang = 'typescript';
+        codeBuffer = [];
+      } else {
+        const highlighted = highlightSyntax(codeBuffer.join('\n'), codeBlockLang);
+        html += `<pre><code>${highlighted}</code></pre>`;
+        inCodeBlock = false;
+        codeBlockLang = '';
+        codeBuffer = [];
+      }
+      continue;
+    }
+
+    if (inCodeBlock) {
+      codeBuffer.push(line);
+      continue;
+    }
+
+    // Horizontal Rule
+    if (/^\s*([-*_]){3,}\s*$/.test(line)) {
+      closeList();
+      html += '<hr>';
+      continue;
+    }
+
+    // Headings
+    const hMatch = line.match(/^(#{1,4})\s+(.*)$/);
+    if (hMatch) {
+      closeList();
+      const level = hMatch[1].length;
+      html += `<h${level}>${renderInlineMarkdown(hMatch[2])}</h${level}>`;
+      continue;
+    }
+
+    // Blockquote
+    const qMatch = line.match(/^>\s?(.*)$/);
+    if (qMatch) {
+      closeList();
+      html += `<blockquote>${renderInlineMarkdown(qMatch[1])}</blockquote>`;
+      continue;
+    }
+
+    // Unordered list or Task list
+    const ulMatch = line.match(/^\s*[-*+]\s+(.*)$/);
+    if (ulMatch) {
+      if (inList !== 'ul') {
+        closeList();
+        inList = 'ul';
+        html += '<ul>';
+      }
+      const itemContent = ulMatch[1];
+      const taskMatch = itemContent.match(/^\[([ xX])\]\s+(.*)$/);
+      if (taskMatch) {
+        const checked = taskMatch[1].toLowerCase() === 'x' ? 'checked' : '';
+        html += `<li class="md-task-item"><input type="checkbox" disabled ${checked}> <span>${renderInlineMarkdown(taskMatch[2])}</span></li>`;
+      } else {
+        html += `<li>${renderInlineMarkdown(itemContent)}</li>`;
+      }
+      continue;
+    }
+
+    // Ordered list
+    const olMatch = line.match(/^\s*\d+\.\s+(.*)$/);
+    if (olMatch) {
+      if (inList !== 'ol') {
+        closeList();
+        inList = 'ol';
+        html += '<ol>';
+      }
+      html += `<li>${renderInlineMarkdown(olMatch[1])}</li>`;
+      continue;
+    }
+
+    if (!line.trim()) {
+      closeList();
+      continue;
+    }
+
+    closeList();
+    html += `<p>${renderInlineMarkdown(line)}</p>`;
+  }
+
+  closeList();
+  if (inCodeBlock) {
+    html += `<pre><code>${highlightSyntax(codeBuffer.join('\n'), codeBlockLang)}</code></pre>`;
+  }
+
+  return html;
+}
+
+// --- Note Placement Movement (Sprint <-> Backlog <-> Archive) ---
+function getNoteCurrentPlacement(note, computed) {
+  const flow = getActiveFlow();
+  const manualSprint = (flow.sprints || []).find(s => (s.explicitNoteIds || []).includes(note.id));
+  if (manualSprint) {
+    const compSprint = computed.sprints.find(cs => cs.id === manualSprint.id);
+    if (compSprint && compSprint.status === 'completed' && compSprint.noteIds.size > 0) {
+      return `sprint-${manualSprint.id}`;
+    }
+    return `sprint-${manualSprint.id}`;
+  }
+  const autoSprint = computed.sprints.find(s => s.isAuto && s.noteIds.has(note.id));
+  if (autoSprint) {
+    return `sprint-${autoSprint.id}`;
+  }
+  if (note.status === 'completed') {
+    return 'archive';
+  }
+  return 'backlog';
+}
+
+function moveNotesToDestination(noteIds, destinationValue) {
+  const flow = getActiveFlow();
+  if (!flow.sprints) flow.sprints = [];
+  if (!flow.connections) flow.connections = [];
+
+  const ids = Array.isArray(noteIds) ? noteIds : Array.from(noteIds);
+  const idSet = new Set(ids);
+
+  if (destinationValue === 'backlog') {
+    // Remove from all explicit sprints
+    flow.sprints.forEach(s => {
+      if (s.explicitNoteIds) {
+        s.explicitNoteIds = s.explicitNoteIds.filter(nid => !idSet.has(nid));
+      }
+    });
+    // Disconnect from graph links so it is isolated in Backlog
+    flow.connections = flow.connections.filter(c => !idSet.has(c.from) && !idSet.has(c.to));
+    ids.forEach(id => {
+      const n = flow.notes.find(note => note.id === id);
+      if (n && n.status === 'completed') {
+        n.status = 'open';
+      }
+    });
+  } else if (destinationValue === 'archive') {
+    // Remove from active sprints and connections, mark completed so it resides in Archive
+    flow.sprints.forEach(s => {
+      if (s.explicitNoteIds) {
+        s.explicitNoteIds = s.explicitNoteIds.filter(nid => !idSet.has(nid));
+      }
+    });
+    flow.connections = flow.connections.filter(c => !idSet.has(c.from) && !idSet.has(c.to));
+    ids.forEach(id => {
+      const n = flow.notes.find(note => note.id === id);
+      if (n) {
+        n.status = 'completed';
+      }
+    });
+  } else if (destinationValue && destinationValue.startsWith('sprint-')) {
+    const sprintId = destinationValue.replace('sprint-', '');
+    // Remove from other manual sprints first
+    flow.sprints.forEach(s => {
+      if (s.id !== sprintId && s.explicitNoteIds) {
+        s.explicitNoteIds = s.explicitNoteIds.filter(nid => !idSet.has(nid));
+      }
+    });
+
+    let targetSprint = flow.sprints.find(s => s.id === sprintId);
+    if (!targetSprint) {
+      // Promote auto-sprint to manual sprint if selected
+      const computed = computeSprintsAndMembership(flow);
+      const autoSprint = computed.sprints.find(s => s.id === sprintId);
+      if (autoSprint) {
+        targetSprint = {
+          id: 'sprint-' + Date.now(),
+          name: autoSprint.name,
+          category: autoSprint.category || 'Flow Sprints',
+          explicitNoteIds: [...autoSprint.explicitNoteIds]
+        };
+        flow.sprints.push(targetSprint);
+      }
+    }
+
+    if (targetSprint) {
+      if (!targetSprint.explicitNoteIds) targetSprint.explicitNoteIds = [];
+      ids.forEach(id => {
+        if (!targetSprint.explicitNoteIds.includes(id)) {
+          targetSprint.explicitNoteIds.push(id);
+        }
+        const n = flow.notes.find(note => note.id === id);
+        // If moving an archived note into an active sprint, reopen it if the sprint would otherwise immediately archive
+        const sprintNotes = flow.notes.filter(nt => targetSprint.explicitNoteIds.includes(nt.id));
+        if (n && n.status === 'completed' && sprintNotes.every(nt => nt.status === 'completed')) {
+          n.status = 'open';
+        }
+      });
+    }
+  }
+
+  saveToLocalStorage();
 }
 
 // --- DOM Cache ---
@@ -267,8 +616,6 @@ function initViewToggle() {
 
 function switchView(viewName) {
   state.currentView = viewName;
-  
-  // Clear any active selections when view swaps
   selectedNoteIds.clear();
   
   saveToLocalStorage();
@@ -338,7 +685,6 @@ function initSidebar() {
       populateFlowSelector();
       renderSidebarFlows();
       
-      // Reset active views
       state.canvasSubView = 'backlog';
       state.kanbanActiveView = 'backlog';
       saveToLocalStorage(true);
@@ -516,7 +862,7 @@ function initCanvasListeners() {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     const isHeader = e.target.closest('.note-header') || e.target.closest('.drag-handle');
     const isPort = e.target.closest('.port');
-    const isControl = e.target.closest('button') || e.target.closest('select') || e.target.closest('input') || e.target.closest('textarea') || e.target.closest('.color-picker-popover') || e.target.closest('.sketch-canvas');
+    const isControl = e.target.closest('button') || e.target.closest('select') || e.target.closest('input') || e.target.closest('textarea') || e.target.closest('.color-picker-popover') || e.target.closest('.sketch-canvas') || e.target.closest('.markdown-preview-pane');
     
     if (!isHeader && !isPort && !isControl) {
       isPanning = true;
@@ -529,6 +875,10 @@ function initCanvasListeners() {
   });
   
   canvasContainer.addEventListener('wheel', (e) => {
+    // Allow scrolling inside note textareas, markdown preview, or zooming inside a sketch canvas
+    if (e.target.closest('.note-textarea') || e.target.closest('.markdown-preview-pane') || e.target.closest('.sketch-canvas')) {
+      return;
+    }
     e.preventDefault();
     
     const rect = canvasContainer.getBoundingClientRect();
@@ -563,13 +913,11 @@ function computeSprintsAndMembership(flow) {
   
   const validNoteIds = new Set(flow.notes.map(n => n.id));
 
-  // noteId -> Set of sprintId
   const noteSprints = {};
   flow.notes.forEach(note => {
     noteSprints[note.id] = new Set();
   });
   
-  // Clone user-defined sprints and prune any stale note IDs
   const sprints = flow.sprints.map(s => {
     const cleanExplicit = (s.explicitNoteIds || []).filter(nid => validNoteIds.has(nid));
     return {
@@ -610,7 +958,6 @@ function computeSprintsAndMembership(flow) {
         });
       }
       if (comp.length >= 2) {
-        // Sort component IDs deterministically so auto-sprint IDs stay stable
         comp.sort();
         components.push(comp);
       }
@@ -619,13 +966,11 @@ function computeSprintsAndMembership(flow) {
   
   // --- 2. Merge/Create Implicit Sprints ---
   components.forEach(comp => {
-    // Check if component notes overlap with any explicit sprint
     const overlappingSprints = sprints.filter(s => 
       comp.some(noteId => s.explicitNoteIds.includes(noteId))
     );
     
     if (overlappingSprints.length === 0) {
-      // Create auto-generated flow sprint
       const titles = comp.map(nid => {
         const note = flow.notes.find(n => n.id === nid);
         return note ? note.title : '';
@@ -670,7 +1015,6 @@ function computeSprintsAndMembership(flow) {
       sprint.noteIds.add(curr);
       noteSprints[curr].add(sprint.id);
       
-      // Downstream propagation (always active)
       (downstreamAdjacency[curr] || []).forEach(child => {
         if (!visited.has(child)) {
           visited.add(child);
@@ -678,7 +1022,6 @@ function computeSprintsAndMembership(flow) {
         }
       });
       
-      // Upstream propagation (blocks at boundary root nodes of OTHER sprints)
       (upstreamAdjacency[curr] || []).forEach(parent => {
         if (!visited.has(parent)) {
           const isExplicitElsewhere = sprints.some(other => 
@@ -763,9 +1106,8 @@ function createNewNote(status = 'open') {
   const centerX = (rect.width || window.innerWidth) / 2;
   const centerY = (rect.height || window.innerHeight) / 2;
   
-  // Offset slightly if another note is already at the exact center
-  const baseCanvasX = Math.round((centerX - state.panX) / state.zoom) - 140;
-  const baseCanvasY = Math.round((centerY - state.panY) / state.zoom) - 160;
+  const baseCanvasX = Math.round((centerX - state.panX) / state.zoom) - 150;
+  const baseCanvasY = Math.round((centerY - state.panY) / state.zoom) - 170;
   const overlapCount = flow.notes.filter(n => Math.abs(n.x - baseCanvasX) < 40 && Math.abs(n.y - baseCanvasY) < 40).length;
   const canvasX = baseCanvasX + (overlapCount * 20);
   const canvasY = baseCanvasY + (overlapCount * 20);
@@ -778,19 +1120,20 @@ function createNewNote(status = 'open') {
     id: id,
     title: 'New Note',
     content: '',
+    contentType: 'text',
+    mdViewMode: 'edit',
     bgColor: randomColor,
     fontColor: '#f0f6fc',
     fontSize: '14px',
     status: status,
     x: canvasX,
     y: canvasY,
-    drawing: { strokes: [] },
+    drawing: { strokes: [], zoom: 1, panX: 0, panY: 0 },
     activeTab: 'text'
   };
   
   flow.notes.push(newNote);
   
-  // Assign sprint or switch subview so the newly created note is immediately visible
   if (state.currentView === 'kanban') {
     if (state.kanbanActiveView.startsWith('sprint-')) {
       const sprintId = state.kanbanActiveView.replace('sprint-', '');
@@ -799,7 +1142,6 @@ function createNewNote(status = 'open') {
         if (!manualSprint.explicitNoteIds) manualSprint.explicitNoteIds = [];
         manualSprint.explicitNoteIds.push(id);
       } else {
-        // Viewing an auto-sprint in Kanban: promote it to a manual sprint or add note to backlog
         const autoSprint = computed.sprints.find(s => s.id === sprintId && s.isAuto);
         if (autoSprint) {
           const promoted = {
@@ -817,7 +1159,6 @@ function createNewNote(status = 'open') {
     }
   } else if (state.currentView === 'canvas') {
     if (state.canvasSubView === 'sprints') {
-      // Find a matching manual sprint in the current filter, or switch to Backlog so note doesn't vanish
       let targetSprint = flow.sprints.find(s => {
         const compSprint = computed.activeSprints.find(cs => cs.id === s.id);
         if (!compSprint) return false;
@@ -831,7 +1172,6 @@ function createNewNote(status = 'open') {
           state.canvasStatusFilter = 'all';
         }
       } else {
-        // No active manual sprint available: switch to Backlog subview so user sees their new note
         state.canvasSubView = 'backlog';
       }
     } else if (state.canvasSubView === 'archive') {
@@ -858,7 +1198,6 @@ function deleteNote(id) {
   flow.notes = flow.notes.filter(n => n.id !== id);
   flow.connections = flow.connections.filter(c => c.from !== id && c.to !== id);
   
-  // Remove from explicit sprints list
   if (flow.sprints) {
     flow.sprints.forEach(s => {
       if (s.explicitNoteIds) {
@@ -928,8 +1267,8 @@ function getPortCanvasCoords(portElement) {
   const note = flow.notes.find(n => n.id === noteId);
   
   const isInput = portElement.classList.contains('port-input');
-  const portX = note.x + (isInput ? 0 : 280);
-  const portY = note.y + 160;
+  const portX = note.x + (isInput ? 0 : 300);
+  const portY = note.y + 170;
   
   return { x: portX, y: portY };
 }
@@ -944,13 +1283,11 @@ function renderCanvas() {
   const flow = getActiveFlow();
   const computed = computeSprintsAndMembership(flow);
   
-  // Clean nodes from DOM
   const existingNotes = canvasContent.querySelectorAll('.note-node');
   existingNotes.forEach(n => n.remove());
   
   updateCanvasTransform();
   
-  // Filter notes based on canvas view filters
   let notesToRender = [];
   if (state.canvasSubView === 'backlog') {
     notesToRender = computed.backlogNotes;
@@ -959,7 +1296,6 @@ function renderCanvas() {
     computed.archivedSprints.forEach(s => s.noteIds.forEach(id => archivedNoteIds.add(id)));
     notesToRender = flow.notes.filter(n => archivedNoteIds.has(n.id));
   } else {
-    // Sprints Sub-View
     let visibleSprints = computed.activeSprints;
     
     if (state.canvasGroupFilter !== 'all') {
@@ -979,7 +1315,7 @@ function renderCanvas() {
   window.visibleNoteIdsOnCanvas = new Set(notesToRender.map(n => n.id));
   
   notesToRender.forEach(note => {
-    const nodeEl = createNoteDOMNode(note);
+    const nodeEl = createNoteDOMNode(note, computed);
     canvasContent.appendChild(nodeEl);
     initVectorCanvas(note, nodeEl);
   });
@@ -988,7 +1324,7 @@ function renderCanvas() {
   updateCanvasFiltersUI(computed);
 }
 
-function createNoteDOMNode(note) {
+function createNoteDOMNode(note, computed) {
   const div = document.createElement('div');
   div.className = `note-node status-${note.status}`;
   div.dataset.id = note.id;
@@ -996,7 +1332,6 @@ function createNoteDOMNode(note) {
   div.style.top = `${note.y}px`;
   div.style.borderLeftColor = note.bgColor.replace('0.6', '0.9');
   
-  // Ports allow connecting notes in Sprints and Backlog views
   const inputPort = document.createElement('div');
   inputPort.className = 'port port-input';
   inputPort.dataset.id = note.id;
@@ -1009,7 +1344,7 @@ function createNoteDOMNode(note) {
   outputPort.title = 'Output link';
   div.appendChild(outputPort);
   
-  const { header } = buildNoteEditorBody(note, div, false);
+  const { header } = buildNoteEditorBody(note, div, false, computed);
 
   header.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
@@ -1069,7 +1404,13 @@ function toggleColorPicker(note, colorBtn, cardEl) {
     dot.addEventListener('click', () => {
       note.fontColor = c;
       const textarea = cardEl.querySelector('.note-textarea');
-      if (textarea) textarea.style.color = c;
+      const highlightLayer = cardEl.querySelector('.syntax-highlight-layer');
+      if (textarea && (!note.contentType || note.contentType === 'text')) {
+        textarea.style.color = c;
+      }
+      if (highlightLayer && (!note.contentType || note.contentType === 'text')) {
+        highlightLayer.style.color = c;
+      }
       popover.remove();
       saveToLocalStorage();
     });
@@ -1087,7 +1428,18 @@ function toggleColorPicker(note, colorBtn, cardEl) {
   setTimeout(() => document.addEventListener('pointerdown', closeHandler), 10);
 }
 
-// --- Vector Drawings (HiDPI & Downsampled) ---
+// --- Vector Drawings (Infinite Viewport, True Pixel Widths, Section Eraser, Shapes, Undo/Redo) ---
+function ensureNoteDrawingState(note) {
+  if (!note.drawing) {
+    note.drawing = { strokes: [], zoom: 1, panX: 0, panY: 0 };
+  }
+  if (!Array.isArray(note.drawing.strokes)) note.drawing.strokes = [];
+  if (typeof note.drawing.zoom !== 'number' || isNaN(note.drawing.zoom)) note.drawing.zoom = 1;
+  if (typeof note.drawing.panX !== 'number' || isNaN(note.drawing.panX)) note.drawing.panX = 0;
+  if (typeof note.drawing.panY !== 'number' || isNaN(note.drawing.panY)) note.drawing.panY = 0;
+  if (!Array.isArray(note._redoStrokes)) note._redoStrokes = [];
+}
+
 function resizeCanvasBacking(canvas) {
   const dpr = window.devicePixelRatio || 1;
   const cssWidth = canvas.clientWidth || 280;
@@ -1096,47 +1448,294 @@ function resizeCanvasBacking(canvas) {
   canvas.height = Math.max(1, Math.round(cssHeight * dpr));
 }
 
-function redrawVectorCanvas(canvas, strokes) {
-  const ctx = canvas.getContext('2d');
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  
-  const scaleX = canvas.width / CANVAS_WIDTH_VIRTUAL;
-  const scaleY = canvas.height / CANVAS_HEIGHT_VIRTUAL;
-  
-  strokes.forEach(stroke => {
-    if (!stroke.points || stroke.points.length < 1) return;
-    
+function drawSingleStroke(ctx, stroke) {
+  const pts = stroke.points;
+  if (!pts || pts.length === 0) return;
+
+  ctx.save();
+  const tool = stroke.tool || 'pen';
+
+  if (tool === 'eraser-path') {
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.strokeStyle = 'rgba(0,0,0,1)';
+    ctx.lineWidth = stroke.width || 16;
+  } else if (tool === 'highlighter') {
+    ctx.globalAlpha = 0.35;
+    ctx.strokeStyle = stroke.color || '#d29922';
+    ctx.lineWidth = (stroke.width || 4) * 3;
+  } else {
+    ctx.strokeStyle = stroke.color || '#f0f6fc';
+    ctx.lineWidth = stroke.width || 2;
+  }
+
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  if (tool === 'line' && pts.length >= 2) {
+    const p0 = pts[0];
+    const p1 = pts[pts.length - 1];
     ctx.beginPath();
-    ctx.strokeStyle = stroke.color;
-    ctx.lineWidth = stroke.width * scaleX;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    
-    const p0 = stroke.points[0];
-    ctx.moveTo(p0.x * scaleX, p0.y * scaleY);
-    
-    if (stroke.points.length === 1) {
-      ctx.lineTo(p0.x * scaleX + 0.1, p0.y * scaleY + 0.1);
+    ctx.moveTo(p0.x, p0.y);
+    ctx.lineTo(p1.x, p1.y);
+    ctx.stroke();
+  } else if (tool === 'arrow' && pts.length >= 2) {
+    const p0 = pts[0];
+    const p1 = pts[pts.length - 1];
+    const angle = Math.atan2(p1.y - p0.y, p1.x - p0.x);
+    const headLen = Math.max(10, (stroke.width || 2) * 3.5);
+    ctx.beginPath();
+    ctx.moveTo(p0.x, p0.y);
+    ctx.lineTo(p1.x, p1.y);
+    ctx.lineTo(p1.x - headLen * Math.cos(angle - Math.PI / 6), p1.y - headLen * Math.sin(angle - Math.PI / 6));
+    ctx.moveTo(p1.x, p1.y);
+    ctx.lineTo(p1.x - headLen * Math.cos(angle + Math.PI / 6), p1.y - headLen * Math.sin(angle + Math.PI / 6));
+    ctx.stroke();
+  } else if (tool === 'rect' && pts.length >= 2) {
+    const p0 = pts[0];
+    const p1 = pts[pts.length - 1];
+    ctx.beginPath();
+    ctx.strokeRect(
+      Math.min(p0.x, p1.x),
+      Math.min(p0.y, p1.y),
+      Math.abs(p1.x - p0.x),
+      Math.abs(p1.y - p0.y)
+    );
+  } else if (tool === 'circle' && pts.length >= 2) {
+    const p0 = pts[0];
+    const p1 = pts[pts.length - 1];
+    const rx = Math.abs(p1.x - p0.x) / 2;
+    const ry = Math.abs(p1.y - p0.y) / 2;
+    const cx = (p0.x + p1.x) / 2;
+    const cy = (p0.y + p1.y) / 2;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, Math.max(1, rx), Math.max(1, ry), 0, 0, Math.PI * 2);
+    ctx.stroke();
+  } else {
+    // Smooth freehand curve using quadratic midpoints
+    ctx.beginPath();
+    const p0 = pts[0];
+    ctx.moveTo(p0.x, p0.y);
+    if (pts.length === 1) {
+      ctx.lineTo(p0.x + 0.1, p0.y + 0.1);
+    } else if (pts.length === 2) {
+      ctx.lineTo(pts[1].x, pts[1].y);
     } else {
-      for (let i = 1; i < stroke.points.length; i++) {
-        const p = stroke.points[i];
-        ctx.lineTo(p.x * scaleX, p.y * scaleY);
+      for (let i = 1; i < pts.length - 1; i++) {
+        const midX = (pts[i].x + pts[i + 1].x) / 2;
+        const midY = (pts[i].y + pts[i + 1].y) / 2;
+        ctx.quadraticCurveTo(pts[i].x, pts[i].y, midX, midY);
       }
+      const last = pts[pts.length - 1];
+      ctx.lineTo(last.x, last.y);
     }
     ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function redrawVectorCanvas(canvas, note, eraserCursor = null) {
+  ensureNoteDrawingState(note);
+  const ctx = canvas.getContext('2d');
+  const dpr = window.devicePixelRatio || 1;
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // Transform by HiDPI + Note's internal pan & zoom (true 1:1 coordinate space, so 2px is always 2px!)
+  const z = note.drawing.zoom || 1;
+  const px = note.drawing.panX || 0;
+  const py = note.drawing.panY || 0;
+  ctx.setTransform(dpr * z, 0, 0, dpr * z, dpr * px, dpr * py);
+
+  note.drawing.strokes.forEach(stroke => {
+    drawSingleStroke(ctx, stroke);
   });
+
+  if (eraserCursor) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.strokeStyle = 'rgba(248, 81, 73, 0.85)';
+    ctx.fillStyle = 'rgba(248, 81, 73, 0.15)';
+    ctx.lineWidth = 1.5 / z;
+    ctx.arc(eraserCursor.x, eraserCursor.y, eraserCursor.radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+function expandShapeToPoints(stroke) {
+  const pts = stroke.points;
+  if (!pts || pts.length < 2) return pts || [];
+  const p0 = pts[0];
+  const p1 = pts[pts.length - 1];
+  const tool = stroke.tool || 'pen';
+  const sampled = [];
+
+  const interpolateLine = (ax, ay, bx, by, step = 4) => {
+    const dist = Math.hypot(bx - ax, by - ay);
+    const steps = Math.max(2, Math.ceil(dist / step));
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      sampled.push({
+        x: Math.round((ax + (bx - ax) * t) * 10) / 10,
+        y: Math.round((ay + (by - ay) * t) * 10) / 10
+      });
+    }
+  };
+
+  if (tool === 'line' || tool === 'arrow') {
+    interpolateLine(p0.x, p0.y, p1.x, p1.y);
+  } else if (tool === 'rect') {
+    const x1 = Math.min(p0.x, p1.x), x2 = Math.max(p0.x, p1.x);
+    const y1 = Math.min(p0.y, p1.y), y2 = Math.max(p0.y, p1.y);
+    interpolateLine(x1, y1, x2, y1);
+    interpolateLine(x2, y1, x2, y2);
+    interpolateLine(x2, y2, x1, y2);
+    interpolateLine(x1, y2, x1, y1);
+  } else if (tool === 'circle') {
+    const rx = Math.abs(p1.x - p0.x) / 2;
+    const ry = Math.abs(p1.y - p0.y) / 2;
+    const cx = (p0.x + p1.x) / 2;
+    const cy = (p0.y + p1.y) / 2;
+    const steps = 48;
+    for (let i = 0; i <= steps; i++) {
+      const theta = (i / steps) * Math.PI * 2;
+      sampled.push({
+        x: Math.round((cx + rx * Math.cos(theta)) * 10) / 10,
+        y: Math.round((cy + ry * Math.sin(theta)) * 10) / 10
+      });
+    }
+  } else {
+    return pts;
+  }
+  return sampled;
+}
+
+// Section Eraser: splits any stroke intersecting the eraser circle so you can erase specific sections cleanly!
+function eraseStrokesInRadius(note, cx, cy, radius) {
+  const rSq = radius * radius;
+  const nextStrokes = [];
+  let modified = false;
+
+  note.drawing.strokes.forEach(stroke => {
+    let pts = stroke.points || [];
+    if (pts.length === 0) return;
+
+    // Check if any point or segment is near (cx, cy)
+    const isShape = stroke.tool && ['line', 'arrow', 'rect', 'circle'].includes(stroke.tool);
+    const checkPts = isShape ? expandShapeToPoints(stroke) : pts;
+
+    // Subdivide long segments so fast strokes still get split accurately
+    const densePts = [];
+    for (let i = 0; i < checkPts.length; i++) {
+      const curr = checkPts[i];
+      densePts.push(curr);
+      if (i < checkPts.length - 1) {
+        const next = checkPts[i + 1];
+        const dist = Math.hypot(next.x - curr.x, next.y - curr.y);
+        if (dist > 6) {
+          const steps = Math.ceil(dist / 5);
+          for (let s = 1; s < steps; s++) {
+            const t = s / steps;
+            densePts.push({
+              x: Math.round((curr.x + (next.x - curr.x) * t) * 10) / 10,
+              y: Math.round((curr.y + (next.y - curr.y) * t) * 10) / 10
+            });
+          }
+        }
+      }
+    }
+
+    const hitAny = densePts.some(p => (p.x - cx) ** 2 + (p.y - cy) ** 2 <= rSq);
+    if (!hitAny) {
+      nextStrokes.push(stroke);
+      return;
+    }
+
+    modified = true;
+    note._redoStrokes = [];
+
+    // Split into contiguous surviving sub-strokes outside the eraser circle
+    let currentSegment = [];
+    densePts.forEach(p => {
+      const inside = (p.x - cx) ** 2 + (p.y - cy) ** 2 <= rSq;
+      if (inside) {
+        if (currentSegment.length >= 2) {
+          nextStrokes.push({
+            color: stroke.color,
+            width: stroke.width,
+            tool: stroke.tool === 'highlighter' ? 'highlighter' : 'pen',
+            points: currentSegment
+          });
+        }
+        currentSegment = [];
+      } else {
+        currentSegment.push(p);
+      }
+    });
+
+    if (currentSegment.length >= 2) {
+      nextStrokes.push({
+        color: stroke.color,
+        width: stroke.width,
+        tool: stroke.tool === 'highlighter' ? 'highlighter' : 'pen',
+        points: currentSegment
+      });
+    }
+  });
+
+  if (modified) {
+    note.drawing.strokes = nextStrokes;
+  }
+  return modified;
 }
 
 function initVectorCanvas(note, cardEl) {
   const canvas = cardEl.querySelector('.sketch-canvas');
   if (!canvas) return;
   
+  ensureNoteDrawingState(note);
   let drawingStroke = null;
-  
+  let isErasing = false;
+  let isPanningSketch = false;
+  let sketchPanStart = { x: 0, y: 0, panX: 0, panY: 0 };
+
+  const zoomBadge = cardEl.querySelector('.sketch-zoom-badge');
+  const updateZoomBadge = () => {
+    if (zoomBadge) {
+      zoomBadge.textContent = `${Math.round((note.drawing.zoom || 1) * 100)}%`;
+    }
+  };
+  updateZoomBadge();
+
   if (note.activeTab === 'sketch') {
     resizeCanvasBacking(canvas);
-    redrawVectorCanvas(canvas, note.drawing.strokes);
+    redrawVectorCanvas(canvas, note);
   }
+
+  const getLocalSketchCoords = (e) => {
+    const rect = canvas.getBoundingClientRect();
+    // Divide by CSS scale if inside zoomed main canvas
+    const cssScaleX = rect.width / (canvas.clientWidth || rect.width || 1);
+    const cssScaleY = rect.height / (canvas.clientHeight || rect.height || 1);
+    const offsetX = (e.clientX - rect.left) / (cssScaleX || 1);
+    const offsetY = (e.clientY - rect.top) / (cssScaleY || 1);
+
+    const z = note.drawing.zoom || 1;
+    const px = note.drawing.panX || 0;
+    const py = note.drawing.panY || 0;
+
+    return {
+      x: Math.round(((offsetX - px) / z) * 10) / 10,
+      y: Math.round(((offsetY - py) / z) * 10) / 10,
+      offsetX,
+      offsetY
+    };
+  };
   
   canvas.addEventListener('pointerdown', (e) => {
     e.stopPropagation();
@@ -1147,57 +1746,118 @@ function initVectorCanvas(note, cardEl) {
       resizeCanvasBacking(canvas);
     }
 
-    const rect = canvas.getBoundingClientRect();
-    const scaleX = CANVAS_WIDTH_VIRTUAL / (rect.width || 1);
-    const scaleY = CANVAS_HEIGHT_VIRTUAL / (rect.height || 1);
+    const activeTool = note.sketchTool || 'pen';
+    const coords = getLocalSketchCoords(e);
+
+    // Middle mouse button or 'pan' tool pans the note's sketch viewport
+    if (activeTool === 'pan' || e.button === 1) {
+      isPanningSketch = true;
+      sketchPanStart = {
+        x: coords.offsetX,
+        y: coords.offsetY,
+        panX: note.drawing.panX || 0,
+        panY: note.drawing.panY || 0
+      };
+      return;
+    }
+
+    if (activeTool === 'eraser') {
+      isErasing = true;
+      const radius = Math.max(8, (note.brushSize || 4) * 2.5) / (note.drawing.zoom || 1);
+      eraseStrokesInRadius(note, coords.x, coords.y, radius);
+      redrawVectorCanvas(canvas, note, { x: coords.x, y: coords.y, radius });
+      return;
+    }
     
-    const ptX = Math.round((e.clientX - rect.left) * scaleX * 10) / 10;
-    const ptY = Math.round((e.clientY - rect.top) * scaleY * 10) / 10;
-    
+    note._redoStrokes = [];
     drawingStroke = {
       color: note.brushColor || '#f0f6fc',
       width: note.brushSize || 2,
-      points: [{ x: ptX, y: ptY }]
+      tool: activeTool,
+      points: [{ x: coords.x, y: coords.y }]
     };
     
     note.drawing.strokes.push(drawingStroke);
-    redrawVectorCanvas(canvas, note.drawing.strokes);
+    redrawVectorCanvas(canvas, note);
   });
   
   canvas.addEventListener('pointermove', (e) => {
+    const coords = getLocalSketchCoords(e);
+
+    if (isPanningSketch) {
+      e.stopPropagation();
+      note.drawing.panX = sketchPanStart.panX + (coords.offsetX - sketchPanStart.x);
+      note.drawing.panY = sketchPanStart.panY + (coords.offsetY - sketchPanStart.y);
+      redrawVectorCanvas(canvas, note);
+      return;
+    }
+
+    if (isErasing) {
+      e.stopPropagation();
+      const radius = Math.max(8, (note.brushSize || 4) * 2.5) / (note.drawing.zoom || 1);
+      eraseStrokesInRadius(note, coords.x, coords.y, radius);
+      redrawVectorCanvas(canvas, note, { x: coords.x, y: coords.y, radius });
+      return;
+    }
+
     if (!drawingStroke) return;
     e.stopPropagation();
     
-    const rect = canvas.getBoundingClientRect();
-    const scaleX = CANVAS_WIDTH_VIRTUAL / (rect.width || 1);
-    const scaleY = CANVAS_HEIGHT_VIRTUAL / (rect.height || 1);
-    
-    const ptX = Math.round((e.clientX - rect.left) * scaleX * 10) / 10;
-    const ptY = Math.round((e.clientY - rect.top) * scaleY * 10) / 10;
-    
-    // Downsample points that are closer than 1.5 virtual units to prevent localStorage bloat
-    const lastPt = drawingStroke.points[drawingStroke.points.length - 1];
-    const distSq = (ptX - lastPt.x) ** 2 + (ptY - lastPt.y) ** 2;
-    if (distSq < 2.25) return;
+    const activeTool = drawingStroke.tool || 'pen';
+    if (['line', 'arrow', 'rect', 'circle'].includes(activeTool)) {
+      if (drawingStroke.points.length === 1) {
+        drawingStroke.points.push({ x: coords.x, y: coords.y });
+      } else {
+        drawingStroke.points[1] = { x: coords.x, y: coords.y };
+      }
+      redrawVectorCanvas(canvas, note);
+      return;
+    }
 
-    drawingStroke.points.push({ x: ptX, y: ptY });
-    redrawVectorCanvas(canvas, note.drawing.strokes);
+    const lastPt = drawingStroke.points[drawingStroke.points.length - 1];
+    const distSq = (coords.x - lastPt.x) ** 2 + (coords.y - lastPt.y) ** 2;
+    if (distSq < 1.5) return;
+
+    drawingStroke.points.push({ x: coords.x, y: coords.y });
+    redrawVectorCanvas(canvas, note);
   });
   
   const stopDrawing = (e) => {
-    if (drawingStroke) {
+    if (drawingStroke || isErasing || isPanningSketch) {
       e.stopPropagation();
-      if (canvas.hasPointerCapture(e.pointerId)) {
+      if (canvas.hasPointerCapture && canvas.hasPointerCapture(e.pointerId)) {
         canvas.releasePointerCapture(e.pointerId);
       }
       cardEl.classList.remove('drawing-active');
       drawingStroke = null;
+      isErasing = false;
+      isPanningSketch = false;
+      redrawVectorCanvas(canvas, note);
       saveToLocalStorage();
     }
   };
   
   canvas.addEventListener('pointerup', stopDrawing);
   canvas.addEventListener('pointercancel', stopDrawing);
+
+  // Wheel inside sketch canvas zooms the note's internal sketch viewport around cursor!
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+
+    const coords = getLocalSketchCoords(e);
+    const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+    const oldZoom = note.drawing.zoom || 1;
+    const newZoom = Math.min(Math.max(oldZoom * factor, 0.25), 5.0);
+
+    note.drawing.panX = coords.offsetX - coords.x * newZoom;
+    note.drawing.panY = coords.offsetY - coords.y * newZoom;
+    note.drawing.zoom = newZoom;
+
+    updateZoomBadge();
+    redrawVectorCanvas(canvas, note);
+    saveToLocalStorage();
+  }, { passive: false });
 }
 
 // --- Connections and Interactions ---
@@ -1291,7 +1951,6 @@ function initGlobalListeners() {
             from: srcNodeId,
             to: destNodeId
           });
-          // If connected inside Backlog, switch to Sprints view so the newly formed Flow Sprint is shown
           if (state.canvasSubView === 'backlog') {
             state.canvasSubView = 'sprints';
           }
@@ -1304,7 +1963,7 @@ function initGlobalListeners() {
         currentDraftConnection = null;
       }
       activePortSrc = null;
-      renderCanvas(); // Forces refresh of computed sprints & connections
+      renderCanvas();
     }
   });
 }
@@ -1375,7 +2034,6 @@ function updateCanvasFiltersUI(computed) {
     sprintsBtn.classList.add('active');
     filtersGroup.style.display = 'flex';
     
-    // Populate Group
     const groupSelect = document.getElementById('filter-group-select');
     const categories = new Set();
     computed.activeSprints.forEach(s => {
@@ -1396,7 +2054,6 @@ function updateCanvasFiltersUI(computed) {
       groupSelect.appendChild(opt);
     });
     
-    // Restore status selection
     const statusSelect = document.getElementById('filter-status-select');
     statusSelect.value = state.canvasStatusFilter;
   }
@@ -1463,7 +2120,6 @@ function updateKanbanSprintDropdown(computed) {
   const select = document.getElementById('kanban-sprint-select');
   if (!select) return;
   
-  // Validate that state.kanbanActiveView still exists in current computed options
   const validValues = new Set(['backlog', 'archive']);
   computed.activeSprints.forEach(s => validValues.add(`sprint-${s.id}`));
 
@@ -1520,7 +2176,6 @@ function updateKanbanSprintDropdown(computed) {
   
   select.appendChild(optgroupSpecial);
   
-  // Show/hide Sprint edit/delete buttons for manual sprints
   const editSprintBtn = document.getElementById('edit-sprint-btn');
   const deleteSprintBtn = document.getElementById('delete-sprint-btn');
   const activeSprintId = state.kanbanActiveView.startsWith('sprint-')
@@ -1538,6 +2193,56 @@ function updateKanbanSprintDropdown(computed) {
     saveToLocalStorage();
     renderKanban();
   };
+}
+
+// --- Helper: Build Placement Selector (Sprint / Backlog / Archive) ---
+function createPlacementSelectElement(note, computed) {
+  const select = document.createElement('select');
+  select.className = 'mini-select placement-select';
+  select.title = 'Move Note between Sprints, Backlog, and Archive';
+
+  const currentPlacement = getNoteCurrentPlacement(note, computed);
+
+  const specialGroup = document.createElement('optgroup');
+  specialGroup.label = 'Views';
+
+  const optBacklog = document.createElement('option');
+  optBacklog.value = 'backlog';
+  optBacklog.textContent = 'Backlog';
+  optBacklog.selected = currentPlacement === 'backlog';
+  specialGroup.appendChild(optBacklog);
+
+  const optArchive = document.createElement('option');
+  optArchive.value = 'archive';
+  optArchive.textContent = 'Archive';
+  optArchive.selected = currentPlacement === 'archive';
+  specialGroup.appendChild(optArchive);
+
+  select.appendChild(specialGroup);
+
+  if (computed.sprints.length > 0) {
+    const sprintGroup = document.createElement('optgroup');
+    sprintGroup.label = 'Sprints';
+    computed.sprints.forEach(s => {
+      const opt = document.createElement('option');
+      opt.value = `sprint-${s.id}`;
+      opt.textContent = `Sprint: ${s.name}`;
+      opt.selected = currentPlacement === `sprint-${s.id}`;
+      sprintGroup.appendChild(opt);
+    });
+    select.appendChild(sprintGroup);
+  }
+
+  select.addEventListener('click', e => e.stopPropagation());
+  select.addEventListener('pointerdown', e => e.stopPropagation());
+  select.addEventListener('change', (e) => {
+    e.stopPropagation();
+    moveNotesToDestination([note.id], e.target.value);
+    if (state.currentView === 'canvas') renderCanvas();
+    else renderKanban();
+  });
+
+  return select;
 }
 
 // --- Kanban Mode Rendering ---
@@ -1583,7 +2288,7 @@ function renderKanban() {
     document.getElementById(`count-${status}`).textContent = notesInStatus.length;
     
     notesInStatus.forEach(note => {
-      const card = createKanbanCardDOM(note);
+      const card = createKanbanCardDOM(note, computed);
       listEl.appendChild(card);
     });
   });
@@ -1591,14 +2296,13 @@ function renderKanban() {
   updateFloatingSelectBar();
 }
 
-function createKanbanCardDOM(note) {
+function createKanbanCardDOM(note, computed) {
   const card = document.createElement('div');
   card.className = 'kanban-card';
   card.draggable = true;
   card.dataset.id = note.id;
   card.style.borderLeft = `4px solid ${note.bgColor.replace('0.6', '0.9')}`;
   
-  // Drag events
   card.addEventListener('dragstart', (e) => {
     e.dataTransfer.setData('text/plain', note.id);
     card.style.opacity = '0.5';
@@ -1676,21 +2380,35 @@ function createKanbanCardDOM(note) {
   header.appendChild(headerControls);
   card.appendChild(header);
   
-  // Preview
-  if (note.activeTab === 'sketch' && note.drawing.strokes.length > 0) {
+  // Preview (Sketch, Markdown, Syntax-Highlighted Code, or Plain Text)
+  const cType = note.contentType || 'text';
+  if (note.activeTab === 'sketch' && note.drawing && note.drawing.strokes && note.drawing.strokes.length > 0) {
     const previewCanvas = document.createElement('canvas');
     previewCanvas.className = 'kanban-sketch-preview';
     card.appendChild(previewCanvas);
     
     setTimeout(() => {
       resizeCanvasBacking(previewCanvas);
-      redrawVectorCanvas(previewCanvas, note.drawing.strokes);
+      redrawVectorCanvas(previewCanvas, note);
     }, 10);
   } else if (note.content) {
-    const preview = document.createElement('p');
-    preview.className = 'kanban-card-preview';
-    preview.textContent = note.content;
-    card.appendChild(preview);
+    if (cType === 'markdown') {
+      const preview = document.createElement('div');
+      preview.className = 'kanban-card-preview markdown-preview-pane';
+      preview.style.padding = '0';
+      preview.innerHTML = renderMarkdownHTML(note.content);
+      card.appendChild(preview);
+    } else if (['python', 'sql', 'bash', 'typescript'].includes(cType)) {
+      const codePre = document.createElement('pre');
+      codePre.className = 'kanban-card-code-preview';
+      codePre.innerHTML = `<code>${highlightSyntax(note.content, cType)}</code>`;
+      card.appendChild(codePre);
+    } else {
+      const preview = document.createElement('p');
+      preview.className = 'kanban-card-preview';
+      preview.textContent = note.content;
+      card.appendChild(preview);
+    }
   } else {
     const preview = document.createElement('p');
     preview.className = 'kanban-card-preview';
@@ -1704,10 +2422,19 @@ function createKanbanCardDOM(note) {
   const footer = document.createElement('div');
   footer.className = 'kanban-card-footer';
   
+  const leftFooter = document.createElement('div');
+  leftFooter.className = 'kanban-card-actions';
+
   const badge = document.createElement('span');
   badge.className = `status-badge ${note.status}`;
   badge.textContent = note.status.replace('-', ' ');
-  footer.appendChild(badge);
+  leftFooter.appendChild(badge);
+
+  // Move dropdown directly on Kanban card (Sprint <-> Backlog <-> Archive)
+  const placementSelect = createPlacementSelectElement(note, computed);
+  leftFooter.appendChild(placementSelect);
+
+  footer.appendChild(leftFooter);
   
   const colorsGrp = document.createElement('div');
   colorsGrp.className = 'kanban-card-actions';
@@ -1765,13 +2492,11 @@ function initColumnDropZone(columnListEl, status) {
     if (note) {
       note.status = status;
       
-      // Find the card that now follows the dropped card in the visible column
       const cardElements = Array.from(columnListEl.querySelectorAll('.kanban-card'));
       const droppedDomIndex = cardElements.findIndex(el => el.dataset.id === noteId);
       const nextCardEl = droppedDomIndex !== -1 ? cardElements[droppedDomIndex + 1] : null;
       const nextNoteId = nextCardEl ? nextCardEl.dataset.id : null;
       
-      // Remove note from current position in flow.notes
       flow.notes = flow.notes.filter(n => n.id !== noteId);
       
       if (nextNoteId) {
@@ -1821,35 +2546,21 @@ function setupSelectionActions() {
     };
   }
   
-  // Cancel selection
   clearBtn.onclick = () => {
     selectedNoteIds.clear();
     document.querySelectorAll('.card-select-checkbox').forEach(cb => cb.checked = false);
     updateFloatingSelectBar();
   };
   
-  // Add to existing sprint
+  // Move / Add selected notes to Backlog, Archive, or any Sprint
   addSelect.onchange = (e) => {
-    const sprintId = e.target.value;
-    const flow = getActiveFlow();
-    const sprint = flow.sprints.find(s => s.id === sprintId);
-    
-    if (sprint) {
-      if (!sprint.explicitNoteIds) sprint.explicitNoteIds = [];
-      
-      selectedNoteIds.forEach(nid => {
-        if (!sprint.explicitNoteIds.includes(nid)) {
-          sprint.explicitNoteIds.push(nid);
-        }
-      });
-      
-      selectedNoteIds.clear();
-      saveToLocalStorage();
-      renderKanban();
-    }
+    const dest = e.target.value;
+    if (!dest) return;
+    moveNotesToDestination(Array.from(selectedNoteIds), dest);
+    selectedNoteIds.clear();
+    renderKanban();
   };
 
-  // Remove selected tasks from active manual sprint
   if (removeSprintBtn) {
     removeSprintBtn.onclick = () => {
       if (!state.kanbanActiveView.startsWith('sprint-')) return;
@@ -1865,7 +2576,6 @@ function setupSelectionActions() {
     };
   }
   
-  // Open Create Sprint Modal
   createBtn.onclick = () => {
     editingSprintId = null;
     document.getElementById('sprint-modal-title').textContent = 'Create New Sprint';
@@ -1875,7 +2585,6 @@ function setupSelectionActions() {
     document.getElementById('modal-sprint-name').focus();
   };
   
-  // Modal Cancel
   document.getElementById('modal-cancel-btn').onclick = () => {
     editingSprintId = null;
     document.getElementById('create-sprint-modal').classList.add('hidden');
@@ -1883,7 +2592,6 @@ function setupSelectionActions() {
     document.getElementById('modal-sprint-group').value = '';
   };
   
-  // Modal Submit (Create or Edit Sprint)
   document.getElementById('modal-submit-btn').onclick = () => {
     const name = document.getElementById('modal-sprint-name').value.trim();
     const category = document.getElementById('modal-sprint-group').value.trim() || 'General';
@@ -1935,7 +2643,6 @@ function updateFloatingSelectBar() {
     bar.classList.remove('hidden');
     countText.textContent = `${selectedNoteIds.size} task(s) selected`;
     
-    // Allow creating a sprint with 1 or more selected tasks
     createBtn.disabled = false;
     createBtn.style.opacity = '1';
     createBtn.style.pointerEvents = 'auto';
@@ -1948,7 +2655,6 @@ function updateFloatingSelectBar() {
     const flow = getActiveFlow();
     const computed = computeSprintsAndMembership(flow);
 
-    // Show "Remove from Sprint" if viewing a manual sprint and selected notes are explicitly in it
     if (removeSprintBtn) {
       const activeSprintId = state.kanbanActiveView.startsWith('sprint-')
         ? state.kanbanActiveView.replace('sprint-', '')
@@ -1962,22 +2668,50 @@ function updateFloatingSelectBar() {
       removeSprintBtn.classList.toggle('hidden', !canRemove);
     }
     
-    // Populate dropdown with user-defined sprints
-    addSelect.innerHTML = '<option value="" disabled selected>Add to existing sprint...</option>';
+    // Populate dropdown with Special Views (Backlog / Archive) + Sprints
+    addSelect.innerHTML = '<option value="" disabled selected>Move / Add to...</option>';
+
+    const viewsGroup = document.createElement('optgroup');
+    viewsGroup.label = 'Move to View';
+    const optBacklog = document.createElement('option');
+    optBacklog.value = 'backlog';
+    optBacklog.textContent = 'Move to Backlog';
+    viewsGroup.appendChild(optBacklog);
+
+    const optArchive = document.createElement('option');
+    optArchive.value = 'archive';
+    optArchive.textContent = 'Move to Archive (Complete)';
+    viewsGroup.appendChild(optArchive);
+    addSelect.appendChild(viewsGroup);
+
+    const sprintsGroup = document.createElement('optgroup');
+    sprintsGroup.label = 'Assign to Sprint';
     computed.sprints.forEach(s => {
-      if (s.status !== 'completed' && !s.isAuto) {
+      if (!s.isAuto) {
         const opt = document.createElement('option');
-        opt.value = s.id;
-        opt.textContent = `${s.name} (${s.category})`;
-        addSelect.appendChild(opt);
+        opt.value = `sprint-${s.id}`;
+        opt.textContent = `Sprint: ${s.name} (${s.category})`;
+        sprintsGroup.appendChild(opt);
       }
     });
+    if (sprintsGroup.children.length > 0) {
+      addSelect.appendChild(sprintsGroup);
+    }
   } else {
     bar.classList.add('hidden');
   }
 }
 
-function buildNoteEditorBody(note, div, isModal = false) {
+// --- Build Note Editor DOM (Canvas Card & Fullscreen Modal) ---
+function buildNoteEditorBody(note, div, isModal = false, computed = null) {
+  const flow = getActiveFlow();
+  const comp = computed || computeSprintsAndMembership(flow);
+  ensureNoteDrawingState(note);
+
+  if (!note.contentType) note.contentType = 'text';
+  if (!note.mdViewMode) note.mdViewMode = 'edit';
+  if (!note.sketchTool) note.sketchTool = 'pen';
+
   // Header
   const header = document.createElement('header');
   header.className = 'note-header';
@@ -2022,7 +2756,7 @@ function buildNoteEditorBody(note, div, isModal = false) {
   } else {
     const fsBtn = document.createElement('button');
     fsBtn.className = 'tool-btn fullscreen-note-btn';
-    fsBtn.title = 'Expand Note';
+    fsBtn.title = 'Expand Note (More Tools)';
     fsBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
       <polyline points="15 3 21 3 21 9"></polyline>
       <polyline points="9 21 3 21 3 15"></polyline>
@@ -2059,7 +2793,7 @@ function buildNoteEditorBody(note, div, isModal = false) {
   header.appendChild(controls);
   div.appendChild(header);
   
-  // Toolbar
+  // Toolbar (Type / Draw Tabs + Syntax Language Selector + Placement Move Selector + Status Selector)
   const toolbar = document.createElement('div');
   toolbar.className = 'note-toolbar';
   
@@ -2077,15 +2811,31 @@ function buildNoteEditorBody(note, div, isModal = false) {
   tabs.appendChild(textTab);
   tabs.appendChild(sketchTab);
   toolbar.appendChild(tabs);
+
+  const rightToolbarGroup = document.createElement('div');
+  rightToolbarGroup.className = 'toolbar-group';
+
+  // Content Type / Syntax Selector
+  const langSel = document.createElement('select');
+  langSel.className = 'mini-select';
+  langSel.title = 'Note Content Format / Syntax Highlighting';
+  CONTENT_TYPES.forEach(ct => {
+    const opt = document.createElement('option');
+    opt.value = ct.value;
+    opt.textContent = ct.label;
+    opt.selected = note.contentType === ct.value;
+    langSel.appendChild(opt);
+  });
+  rightToolbarGroup.appendChild(langSel);
+
+  // Placement Selector (Move between Sprint, Backlog, Archive)
+  const placementSel = createPlacementSelectElement(note, comp);
+  rightToolbarGroup.appendChild(placementSel);
   
   // Status Selector
   const statusSel = document.createElement('select');
-  statusSel.className = 'status-select';
-  statusSel.style.background = 'transparent';
-  statusSel.style.border = 'none';
-  statusSel.style.fontSize = '11px';
-  statusSel.style.padding = '0';
-  statusSel.style.color = 'var(--text-secondary)';
+  statusSel.className = 'mini-select status-select';
+  statusSel.title = 'Task Status';
   
   const statuses = [
     { value: 'open', label: 'Open' },
@@ -2098,7 +2848,6 @@ function buildNoteEditorBody(note, div, isModal = false) {
     opt.value = s.value;
     opt.textContent = s.label;
     opt.selected = note.status === s.value;
-    opt.style.background = '#161b22';
     statusSel.appendChild(opt);
   });
   
@@ -2115,30 +2864,163 @@ function buildNoteEditorBody(note, div, isModal = false) {
     }
   });
   
-  toolbar.appendChild(statusSel);
+  rightToolbarGroup.appendChild(statusSel);
+  toolbar.appendChild(rightToolbarGroup);
   div.appendChild(toolbar);
   
   // Note Body
   const body = document.createElement('div');
   body.className = 'note-body';
   
+  // --- TEXT / CODE / MARKDOWN WRAPPER ---
   const textWrapper = document.createElement('div');
   textWrapper.className = 'note-textarea-wrapper';
   if (note.activeTab !== 'text') textWrapper.style.display = 'none';
-  
+
+  // Sub-bar for Markdown Edit/Preview toggle or Code Copy button
+  const textSubbar = document.createElement('div');
+  textSubbar.className = 'text-mode-subbar';
+
+  const subbarLeft = document.createElement('div');
+  subbarLeft.className = 'toolbar-group';
+
+  const mdEditBtn = document.createElement('button');
+  mdEditBtn.className = `note-mode-tab ${note.mdViewMode !== 'preview' ? 'active' : ''}`;
+  mdEditBtn.textContent = 'Edit MD';
+
+  const mdPreviewBtn = document.createElement('button');
+  mdPreviewBtn.className = `note-mode-tab ${note.mdViewMode === 'preview' ? 'active' : ''}`;
+  mdPreviewBtn.textContent = 'View MD';
+
+  const langBadge = document.createElement('span');
+  langBadge.className = 'lang-badge';
+
+  subbarLeft.appendChild(mdEditBtn);
+  subbarLeft.appendChild(mdPreviewBtn);
+  subbarLeft.appendChild(langBadge);
+  textSubbar.appendChild(subbarLeft);
+
+  const copyCodeBtn = document.createElement('button');
+  copyCodeBtn.className = 'tool-btn';
+  copyCodeBtn.title = 'Copy Note Content';
+  copyCodeBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg> Copy`;
+  copyCodeBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    navigator.clipboard.writeText(note.content || '').then(() => {
+      const orig = copyCodeBtn.innerHTML;
+      copyCodeBtn.textContent = 'Copied!';
+      setTimeout(() => { copyCodeBtn.innerHTML = orig; }, 1200);
+    });
+  });
+  textSubbar.appendChild(copyCodeBtn);
+  textWrapper.appendChild(textSubbar);
+
+  // Code / Text Layered Editor
+  const editorContainer = document.createElement('div');
+  editorContainer.className = 'code-editor-container';
+
+  const highlightLayer = document.createElement('pre');
+  highlightLayer.className = 'syntax-highlight-layer';
+  editorContainer.appendChild(highlightLayer);
+
   const textarea = document.createElement('textarea');
   textarea.className = 'note-textarea';
   textarea.value = note.content;
-  textarea.placeholder = 'Type details here...';
-  textarea.style.color = note.fontColor || '#f0f6fc';
-  textarea.style.fontSize = note.fontSize || '14px';
+  textarea.spellcheck = false;
+  textarea.placeholder = 'Type notes, code, or markdown here...';
+  editorContainer.appendChild(textarea);
+
+  // Markdown Rendered Preview Pane
+  const mdPreviewPane = document.createElement('div');
+  mdPreviewPane.className = 'markdown-preview-pane hidden';
+  textWrapper.appendChild(editorContainer);
+  textWrapper.appendChild(mdPreviewPane);
+
+  const syncTextAndHighlight = () => {
+    const cType = note.contentType || 'text';
+    const isCode = ['python', 'sql', 'bash', 'typescript'].includes(cType);
+    const isMd = cType === 'markdown';
+
+    textSubbar.style.display = (isCode || isMd) ? 'flex' : 'none';
+    mdEditBtn.style.display = isMd ? 'inline-block' : 'none';
+    mdPreviewBtn.style.display = isMd ? 'inline-block' : 'none';
+    langBadge.style.display = isCode ? 'inline-block' : 'none';
+    langBadge.textContent = cType;
+
+    editorContainer.classList.toggle('is-code', isCode || isMd);
+    editorContainer.classList.toggle('has-highlight', isCode || isMd);
+
+    if (isMd && note.mdViewMode === 'preview') {
+      editorContainer.classList.add('hidden');
+      mdPreviewPane.classList.remove('hidden');
+      mdPreviewPane.innerHTML = renderMarkdownHTML(note.content);
+    } else {
+      editorContainer.classList.remove('hidden');
+      mdPreviewPane.classList.add('hidden');
+      if (isCode || isMd) {
+        highlightLayer.innerHTML = highlightSyntax(note.content, cType);
+        textarea.style.color = 'transparent';
+      } else {
+        highlightLayer.innerHTML = '';
+        textarea.style.color = note.fontColor || '#f0f6fc';
+      }
+    }
+  };
+
   textarea.addEventListener('input', (e) => {
     note.content = e.target.value;
+    syncTextAndHighlight();
     saveToLocalStorage();
   });
-  textWrapper.appendChild(textarea);
+
+  textarea.addEventListener('scroll', () => {
+    highlightLayer.scrollTop = textarea.scrollTop;
+    highlightLayer.scrollLeft = textarea.scrollLeft;
+  });
+
+  // Support Tab key indentation inside code/markdown modes
+  textarea.addEventListener('keydown', (e) => {
+    if (e.key === 'Tab' && note.contentType !== 'text') {
+      e.preventDefault();
+      const start = textarea.selectionStart;
+      const end = textarea.selectionEnd;
+      textarea.value = textarea.value.substring(0, start) + '  ' + textarea.value.substring(end);
+      textarea.selectionStart = textarea.selectionEnd = start + 2;
+      note.content = textarea.value;
+      syncTextAndHighlight();
+      saveToLocalStorage();
+    }
+  });
+
+  mdEditBtn.addEventListener('click', () => {
+    note.mdViewMode = 'edit';
+    mdEditBtn.classList.add('active');
+    mdPreviewBtn.classList.remove('active');
+    syncTextAndHighlight();
+    saveToLocalStorage();
+  });
+
+  mdPreviewBtn.addEventListener('click', () => {
+    note.mdViewMode = 'preview';
+    mdPreviewBtn.classList.add('active');
+    mdEditBtn.classList.remove('active');
+    syncTextAndHighlight();
+    saveToLocalStorage();
+  });
+
+  langSel.addEventListener('change', (e) => {
+    note.contentType = e.target.value;
+    if (note.contentType === 'markdown' && !note.mdViewMode) {
+      note.mdViewMode = 'edit';
+    }
+    syncTextAndHighlight();
+    saveToLocalStorage();
+  });
+
+  syncTextAndHighlight();
   body.appendChild(textWrapper);
   
+  // --- SKETCH / DRAW WRAPPER ---
   const sketchWrapper = document.createElement('div');
   sketchWrapper.className = 'note-textarea-wrapper';
   if (note.activeTab !== 'sketch') sketchWrapper.style.display = 'none';
@@ -2146,18 +3028,102 @@ function buildNoteEditorBody(note, div, isModal = false) {
   const sketchToolbar = document.createElement('div');
   sketchToolbar.className = 'sketch-toolbar';
   
+  // Tool buttons: Pen, Eraser (section eraser), Pan, and (in Fullscreen Modal) Highlighter, Line, Arrow, Rect, Circle, Undo, Redo
+  const toolsGroup = document.createElement('div');
+  toolsGroup.className = 'sketch-tools-group';
+
+  const baseTools = [
+    {
+      id: 'pen',
+      title: 'Pen (Freehand)',
+      icon: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19l7-7 3 3-7 7-3-3z"></path><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"></path></svg>`
+    },
+    {
+      id: 'eraser',
+      title: 'Section Eraser (Drag over lines to erase section)',
+      icon: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 20H7L3 16C2 15 2 13 3 12L13 2L22 11L20 20Z"></path><line x1="6" y1="11" x2="13" y2="18"></line></svg>`
+    },
+    {
+      id: 'pan',
+      title: 'Pan Sketch Canvas (or use scroll wheel to zoom)',
+      icon: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="5 9 2 12 5 15"></polyline><polyline points="9 5 12 2 15 5"></polyline><polyline points="15 19 12 22 9 19"></polyline><polyline points="19 9 22 12 19 15"></polyline><line x1="2" y1="12" x2="22" y2="12"></line><line x1="12" y1="2" x2="12" y2="22"></line></svg>`
+    }
+  ];
+
+  const modalExtraTools = [
+    {
+      id: 'highlighter',
+      title: 'Highlighter',
+      icon: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l-6 6v3h9l3-3"></path><path d="M22 12l-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"></path></svg>`
+    },
+    {
+      id: 'line',
+      title: 'Straight Line',
+      icon: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="19" x2="19" y2="5"></line></svg>`
+    },
+    {
+      id: 'arrow',
+      title: 'Arrow',
+      icon: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="19" x2="19" y2="5"></line><polyline points="10 5 19 5 19 14"></polyline></svg>`
+    },
+    {
+      id: 'rect',
+      title: 'Rectangle',
+      icon: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"></rect></svg>`
+    },
+    {
+      id: 'circle',
+      title: 'Circle / Ellipse',
+      icon: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"></circle></svg>`
+    }
+  ];
+
+  const toolsToShow = isModal ? [...baseTools, ...modalExtraTools] : baseTools;
+  const canvasEl = document.createElement('canvas');
+  canvasEl.className = 'sketch-canvas';
+
+  const updateCanvasToolCursor = () => {
+    canvasEl.classList.remove('tool-pan', 'tool-eraser');
+    if (note.sketchTool === 'pan') canvasEl.classList.add('tool-pan');
+    if (note.sketchTool === 'eraser') canvasEl.classList.add('tool-eraser');
+  };
+  updateCanvasToolCursor();
+
+  toolsToShow.forEach(t => {
+    const btn = document.createElement('button');
+    btn.className = `tool-btn sketch-tool-btn ${note.sketchTool === t.id ? 'active' : ''}`;
+    btn.title = t.title;
+    btn.innerHTML = t.icon;
+    btn.addEventListener('click', () => {
+      note.sketchTool = t.id;
+      toolsGroup.querySelectorAll('.sketch-tool-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      updateCanvasToolCursor();
+      saveToLocalStorage();
+    });
+    toolsGroup.appendChild(btn);
+  });
+  sketchToolbar.appendChild(toolsGroup);
+
+  // Brush Colors
   const brushColorGrp = document.createElement('div');
   brushColorGrp.className = 'brush-color-picker';
   
   note.brushColor = note.brushColor || BRUSH_COLORS[0];
-  note.brushSize = note.brushSize || BRUSH_SIZES[0];
+  note.brushSize = note.brushSize || 2;
   
-  BRUSH_COLORS.forEach(c => {
+  const visibleBrushColors = isModal ? BRUSH_COLORS : BRUSH_COLORS.slice(0, 5);
+  visibleBrushColors.forEach(c => {
     const dot = document.createElement('div');
     dot.className = `brush-color-btn ${note.brushColor === c ? 'active' : ''}`;
     dot.style.background = c;
     dot.addEventListener('click', () => {
       note.brushColor = c;
+      if (note.sketchTool === 'eraser' || note.sketchTool === 'pan') {
+        note.sketchTool = 'pen';
+        toolsGroup.querySelectorAll('.sketch-tool-btn').forEach((b, idx) => b.classList.toggle('active', idx === 0));
+        updateCanvasToolCursor();
+      }
       brushColorGrp.querySelectorAll('.brush-color-btn').forEach(btn => btn.classList.remove('active'));
       dot.classList.add('active');
       saveToLocalStorage();
@@ -2166,9 +3132,10 @@ function buildNoteEditorBody(note, div, isModal = false) {
   });
   sketchToolbar.appendChild(brushColorGrp);
   
+  // Stroke Size Selector
   const sizeSelect = document.createElement('select');
-  sizeSelect.style.fontSize = '10px';
-  sizeSelect.style.padding = '2px';
+  sizeSelect.className = 'mini-select';
+  sizeSelect.title = 'Brush / Eraser Size';
   BRUSH_SIZES.forEach(s => {
     const opt = document.createElement('option');
     opt.value = s;
@@ -2181,26 +3148,70 @@ function buildNoteEditorBody(note, div, isModal = false) {
     saveToLocalStorage();
   });
   sketchToolbar.appendChild(sizeSelect);
+
+  // Undo / Redo / Zoom controls
+  const historyGroup = document.createElement('div');
+  historyGroup.className = 'toolbar-group';
+  historyGroup.style.marginLeft = 'auto';
+
+  const undoBtn = document.createElement('button');
+  undoBtn.className = 'tool-btn';
+  undoBtn.title = 'Undo Stroke';
+  undoBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7v6h6"></path><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"></path></svg>`;
+  undoBtn.addEventListener('click', () => {
+    if (note.drawing.strokes.length > 0) {
+      const popped = note.drawing.strokes.pop();
+      note._redoStrokes.push(popped);
+      redrawVectorCanvas(canvasEl, note);
+      saveToLocalStorage();
+    }
+  });
+  historyGroup.appendChild(undoBtn);
+
+  if (isModal) {
+    const redoBtn = document.createElement('button');
+    redoBtn.className = 'tool-btn';
+    redoBtn.title = 'Redo Stroke';
+    redoBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 7v6h-6"></path><path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3l3 2.7"></path></svg>`;
+    redoBtn.addEventListener('click', () => {
+      if (note._redoStrokes && note._redoStrokes.length > 0) {
+        note.drawing.strokes.push(note._redoStrokes.pop());
+        redrawVectorCanvas(canvasEl, note);
+        saveToLocalStorage();
+      }
+    });
+    historyGroup.appendChild(redoBtn);
+  }
+
+  // Zoom Reset Badge (click to reset pan & zoom to 100%)
+  const zoomBadge = document.createElement('span');
+  zoomBadge.className = 'sketch-zoom-badge';
+  zoomBadge.title = 'Scroll on canvas to Zoom. Click to reset view to 100%';
+  zoomBadge.textContent = `${Math.round((note.drawing.zoom || 1) * 100)}%`;
+  zoomBadge.addEventListener('click', () => {
+    note.drawing.zoom = 1;
+    note.drawing.panX = 0;
+    note.drawing.panY = 0;
+    zoomBadge.textContent = '100%';
+    redrawVectorCanvas(canvasEl, note);
+    saveToLocalStorage();
+  });
+  historyGroup.appendChild(zoomBadge);
   
   const clearBtn = document.createElement('button');
-  clearBtn.className = 'tool-btn';
-  clearBtn.title = 'Wipe drawing';
-  clearBtn.style.marginLeft = 'auto';
+  clearBtn.className = 'tool-btn delete-note-btn';
+  clearBtn.title = 'Clear entire drawing';
   clearBtn.innerHTML = `
     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
       <path d="M3 6h18M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"></path>
     </svg>
   `;
-  sketchToolbar.appendChild(clearBtn);
+  historyGroup.appendChild(clearBtn);
+  sketchToolbar.appendChild(historyGroup);
   sketchWrapper.appendChild(sketchToolbar);
   
   const canvasContainerEl = document.createElement('div');
   canvasContainerEl.className = 'sketch-canvas-container';
-  canvasContainerEl.style.top = '25px';
-  canvasContainerEl.style.height = 'calc(100% - 25px)';
-  
-  const canvasEl = document.createElement('canvas');
-  canvasEl.className = 'sketch-canvas';
   canvasContainerEl.appendChild(canvasEl);
   sketchWrapper.appendChild(canvasContainerEl);
   body.appendChild(sketchWrapper);
@@ -2226,19 +3237,20 @@ function buildNoteEditorBody(note, div, isModal = false) {
     
     setTimeout(() => {
       resizeCanvasBacking(canvasEl);
-      redrawVectorCanvas(canvasEl, note.drawing.strokes);
+      redrawVectorCanvas(canvasEl, note);
     }, 10);
   });
   
   clearBtn.addEventListener('click', () => {
-    if (confirm('Clear sketch?')) {
+    if (confirm('Clear entire sketch? (Tip: Use the Eraser tool to erase a specific section.)')) {
       note.drawing.strokes = [];
+      note._redoStrokes = [];
       saveToLocalStorage();
-      redrawVectorCanvas(canvasEl, []);
+      redrawVectorCanvas(canvasEl, note);
     }
   });
 
-  if (isModal && note.activeTab === 'text') {
+  if (isModal && note.activeTab === 'text' && note.mdViewMode !== 'preview') {
     setTimeout(() => textarea.focus(), 50);
   }
 
@@ -2252,6 +3264,7 @@ function openNoteEditorModal(noteIds) {
   grid.innerHTML = '';
   
   const flow = getActiveFlow();
+  const computed = computeSprintsAndMembership(flow);
   
   noteIds.forEach(id => {
     const note = flow.notes.find(n => n.id === id);
@@ -2261,12 +3274,12 @@ function openNoteEditorModal(noteIds) {
     pane.className = 'note-editor-pane';
     pane.style.borderLeft = `4px solid ${note.bgColor.replace('0.6', '0.9')}`;
     
-    const { canvasEl } = buildNoteEditorBody(note, pane, true);
+    const { canvasEl } = buildNoteEditorBody(note, pane, true, computed);
     
     setTimeout(() => {
       initVectorCanvas(note, pane);
       resizeCanvasBacking(canvasEl);
-      redrawVectorCanvas(canvasEl, note.drawing.strokes);
+      redrawVectorCanvas(canvasEl, note);
     }, 50);
     
     grid.appendChild(pane);

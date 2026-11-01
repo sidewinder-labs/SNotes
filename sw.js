@@ -4,7 +4,7 @@
  * so updates are reflected immediately while preserving full offline PWA support.
  */
 
-const CACHE_NAME = 'flownotes-v2';
+const CACHE_NAME = 'flownotes-v3';
 const ASSETS = [
   './',
   './index.html',
