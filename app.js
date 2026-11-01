@@ -140,29 +140,57 @@ let currentDraftConnection = null;
 // Kanban Task Selection state
 let selectedNoteIds = new Set();
 
+// Sprint modal editing state (null = creating new sprint, string = editing existing sprint id)
+let editingSprintId = null;
+
 // --- Persistence ---
-function saveToLocalStorage() {
-  localStorage.setItem('flow_notes_state', JSON.stringify({
-    flows: state.flows,
-    activeFlowId: state.activeFlowId,
-    currentView: state.currentView,
-    canvasSubView: state.canvasSubView,
-    canvasGroupFilter: state.canvasGroupFilter,
-    canvasStatusFilter: state.canvasStatusFilter,
-    kanbanActiveView: state.kanbanActiveView,
-    panX: state.panX,
-    panY: state.panY,
-    zoom: state.zoom,
-    sidebarOpen: state.sidebarOpen
-  }));
+let saveTimeout = null;
+
+function flushToLocalStorage() {
+  if (saveTimeout) {
+    clearTimeout(saveTimeout);
+    saveTimeout = null;
+  }
+  try {
+    localStorage.setItem('flow_notes_state', JSON.stringify({
+      flows: state.flows,
+      activeFlowId: state.activeFlowId,
+      currentView: state.currentView,
+      canvasSubView: state.canvasSubView,
+      canvasGroupFilter: state.canvasGroupFilter,
+      canvasStatusFilter: state.canvasStatusFilter,
+      kanbanActiveView: state.kanbanActiveView,
+      panX: state.panX,
+      panY: state.panY,
+      zoom: state.zoom,
+      sidebarOpen: state.sidebarOpen
+    }));
+  } catch (err) {
+    console.error('Failed to save state to localStorage (quota exceeded or blocked):', err);
+  }
 }
+
+function saveToLocalStorage(immediate = false) {
+  if (immediate) {
+    flushToLocalStorage();
+    return;
+  }
+  if (saveTimeout) clearTimeout(saveTimeout);
+  saveTimeout = setTimeout(flushToLocalStorage, 250);
+}
+
+window.addEventListener('beforeunload', () => {
+  if (saveTimeout) flushToLocalStorage();
+});
 
 function loadFromLocalStorage() {
   const saved = localStorage.getItem('flow_notes_state');
   if (saved) {
     try {
       const parsed = JSON.parse(saved);
-      state.flows = parsed.flows || state.flows;
+      if (Array.isArray(parsed.flows) && parsed.flows.length > 0) {
+        state.flows = parsed.flows;
+      }
       state.activeFlowId = parsed.activeFlowId || state.activeFlowId;
       state.currentView = parsed.currentView || state.currentView;
       state.canvasSubView = parsed.canvasSubView || 'sprints';
@@ -205,6 +233,7 @@ document.addEventListener('DOMContentLoaded', () => {
   initSidebar();
   initCanvasListeners();
   initGlobalListeners();
+  initKanbanStaticListeners();
   setupCanvasFilters();
   setupSelectionActions();
   populateFlowSelector();
@@ -239,17 +268,6 @@ function initViewToggle() {
 function switchView(viewName) {
   state.currentView = viewName;
   
-  const canvasBtn = document.getElementById('canvas-view-btn');
-  const kanbanBtn = document.getElementById('kanban-view-btn');
-  
-  if (viewName === 'canvas') {
-    canvasBtn.classList.add('active');
-    kanbanBtn.classList.remove('active');
-  } else {
-    canvasBtn.classList.remove('active');
-    kanbanBtn.classList.add('active');
-  }
-  
   // Clear any active selections when view swaps
   selectedNoteIds.clear();
   
@@ -265,22 +283,32 @@ function switchView(viewName) {
 
 function updateViewVisibility() {
   const filterBar = document.getElementById('canvas-filter-bar');
+  const canvasBtn = document.getElementById('canvas-view-btn');
+  const kanbanBtn = document.getElementById('kanban-view-btn');
+
   if (state.currentView === 'canvas') {
+    canvasBtn.classList.add('active');
+    kanbanBtn.classList.remove('active');
     canvasView.classList.remove('hidden');
     kanbanView.classList.add('hidden');
     filterBar.style.display = 'flex';
   } else {
+    canvasBtn.classList.remove('active');
+    kanbanBtn.classList.add('active');
     canvasView.classList.add('hidden');
     kanbanView.classList.remove('hidden');
     filterBar.style.display = 'none';
   }
 }
 
-// --- Flows Sidebar Management ---
+// --- Flows Sidebar & Data Backup Management ---
 function initSidebar() {
   const toggleSidebarBtn = document.getElementById('toggle-sidebar-btn');
   const closeSidebarBtn = document.getElementById('close-sidebar-btn');
   const createFlowBtn = document.getElementById('create-flow-btn');
+  const exportBtn = document.getElementById('export-data-btn');
+  const importBtn = document.getElementById('import-data-btn');
+  const importInput = document.getElementById('import-file-input');
   
   toggleSidebarBtn.addEventListener('click', () => {
     state.sidebarOpen = !state.sidebarOpen;
@@ -294,7 +322,7 @@ function initSidebar() {
     saveToLocalStorage();
   });
   
-  createFlowBtn.addEventListener('click', () => {
+  const handleCreateFlow = () => {
     const name = newFlowInput.value.trim();
     if (name) {
       const newFlow = {
@@ -311,16 +339,84 @@ function initSidebar() {
       renderSidebarFlows();
       
       // Reset active views
-      state.canvasSubView = 'sprints';
+      state.canvasSubView = 'backlog';
       state.kanbanActiveView = 'backlog';
-      saveToLocalStorage();
+      saveToLocalStorage(true);
       
       if (state.currentView === 'canvas') renderCanvas();
       else renderKanban();
     }
+  };
+
+  createFlowBtn.addEventListener('click', handleCreateFlow);
+  newFlowInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') handleCreateFlow();
   });
+
+  if (exportBtn) {
+    exportBtn.addEventListener('click', exportWorkspaceJSON);
+  }
+  if (importBtn && importInput) {
+    importBtn.addEventListener('click', () => importInput.click());
+    importInput.addEventListener('change', importWorkspaceJSON);
+  }
   
   updateSidebarUI();
+}
+
+function exportWorkspaceJSON() {
+  flushToLocalStorage();
+  const payload = {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    flows: state.flows,
+    activeFlowId: state.activeFlowId
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const dateStr = new Date().toISOString().slice(0, 10);
+  a.href = url;
+  a.download = `snotes-backup-${dateStr}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function importWorkspaceJSON(e) {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+
+  const reader = new FileReader();
+  reader.onload = (event) => {
+    try {
+      const parsed = JSON.parse(event.target.result);
+      const importedFlows = Array.isArray(parsed) ? parsed : parsed.flows;
+      if (!Array.isArray(importedFlows) || importedFlows.length === 0) {
+        alert('Invalid backup file: no flows found.');
+        return;
+      }
+      if (confirm(`Import ${importedFlows.length} flow(s)? This will replace your current workspace.`)) {
+        state.flows = importedFlows;
+        state.activeFlowId = parsed.activeFlowId && state.flows.some(f => f.id === parsed.activeFlowId)
+          ? parsed.activeFlowId
+          : state.flows[0].id;
+        selectedNoteIds.clear();
+        populateFlowSelector();
+        renderSidebarFlows();
+        saveToLocalStorage(true);
+        if (state.currentView === 'canvas') renderCanvas();
+        else renderKanban();
+      }
+    } catch (err) {
+      alert('Failed to parse JSON backup file.');
+      console.error(err);
+    } finally {
+      e.target.value = '';
+    }
+  };
+  reader.readAsText(file);
 }
 
 function updateSidebarUI() {
@@ -330,6 +426,28 @@ function updateSidebarUI() {
     flowsSidebar.classList.add('collapsed');
   }
   renderSidebarFlows();
+}
+
+function selectActiveFlow(flowId) {
+  state.activeFlowId = flowId;
+  selectedNoteIds.clear();
+  
+  const flow = getActiveFlow();
+  const computed = computeSprintsAndMembership(flow);
+  if (computed.activeSprints.length > 0) {
+    state.canvasSubView = 'sprints';
+    state.kanbanActiveView = `sprint-${computed.activeSprints[0].id}`;
+  } else {
+    state.canvasSubView = 'backlog';
+    state.kanbanActiveView = 'backlog';
+  }
+  
+  populateFlowSelector();
+  renderSidebarFlows();
+  saveToLocalStorage();
+  
+  if (state.currentView === 'canvas') renderCanvas();
+  else renderKanban();
 }
 
 function populateFlowSelector() {
@@ -343,19 +461,7 @@ function populateFlowSelector() {
   });
   
   flowSelect.onchange = (e) => {
-    state.activeFlowId = e.target.value;
-    
-    // Clear selection
-    selectedNoteIds.clear();
-    
-    // Reset view variables
-    state.canvasSubView = 'sprints';
-    state.kanbanActiveView = 'backlog';
-    saveToLocalStorage();
-    
-    if (state.currentView === 'canvas') renderCanvas();
-    else renderKanban();
-    renderSidebarFlows();
+    selectActiveFlow(e.target.value);
   };
 }
 
@@ -369,16 +475,7 @@ function renderSidebarFlows() {
     nameSpan.className = 'flow-name';
     nameSpan.textContent = flow.name;
     nameSpan.addEventListener('click', () => {
-      state.activeFlowId = flow.id;
-      populateFlowSelector();
-      
-      state.canvasSubView = 'sprints';
-      state.kanbanActiveView = 'backlog';
-      saveToLocalStorage();
-      
-      if (state.currentView === 'canvas') renderCanvas();
-      else renderKanban();
-      renderSidebarFlows();
+      selectActiveFlow(flow.id);
     });
     
     item.appendChild(nameSpan);
@@ -386,6 +483,7 @@ function renderSidebarFlows() {
     if (state.flows.length > 1) {
       const delBtn = document.createElement('div');
       delBtn.className = 'flow-delete';
+      delBtn.title = 'Delete Flow';
       delBtn.innerHTML = `
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <polyline points="3 6 5 6 21 6"></polyline>
@@ -396,14 +494,8 @@ function renderSidebarFlows() {
         e.stopPropagation();
         if (confirm(`Are you sure you want to delete "${flow.name}"?`)) {
           state.flows = state.flows.filter(f => f.id !== flow.id);
-          if (state.activeFlowId === flow.id) {
-            state.activeFlowId = state.flows[0].id;
-          }
-          populateFlowSelector();
-          saveToLocalStorage();
-          if (state.currentView === 'canvas') renderCanvas();
-          else renderKanban();
-          renderSidebarFlows();
+          const nextFlowId = state.activeFlowId === flow.id ? state.flows[0].id : state.activeFlowId;
+          selectActiveFlow(nextFlowId);
         }
       });
       item.appendChild(delBtn);
@@ -420,7 +512,8 @@ function updateCanvasTransform() {
 }
 
 function initCanvasListeners() {
-  canvasContainer.addEventListener('mousedown', (e) => {
+  canvasContainer.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
     const isHeader = e.target.closest('.note-header') || e.target.closest('.drag-handle');
     const isPort = e.target.closest('.port');
     const isControl = e.target.closest('button') || e.target.closest('select') || e.target.closest('input') || e.target.closest('textarea') || e.target.closest('.color-picker-popover') || e.target.closest('.sketch-canvas');
@@ -465,22 +558,29 @@ function initCanvasListeners() {
 // --- Graph Traversal & Sprint Mapping Algorithm ---
 function computeSprintsAndMembership(flow) {
   if (!flow.sprints) flow.sprints = [];
+  if (!flow.notes) flow.notes = [];
+  if (!flow.connections) flow.connections = [];
   
+  const validNoteIds = new Set(flow.notes.map(n => n.id));
+
   // noteId -> Set of sprintId
   const noteSprints = {};
   flow.notes.forEach(note => {
     noteSprints[note.id] = new Set();
   });
   
-  // Clone user-defined sprints to build our computed set
-  const sprints = flow.sprints.map(s => ({
-    id: s.id,
-    name: s.name,
-    category: s.category || 'General',
-    explicitNoteIds: [...(s.explicitNoteIds || [])],
-    noteIds: new Set(s.explicitNoteIds || []),
-    isAuto: false
-  }));
+  // Clone user-defined sprints and prune any stale note IDs
+  const sprints = flow.sprints.map(s => {
+    const cleanExplicit = (s.explicitNoteIds || []).filter(nid => validNoteIds.has(nid));
+    return {
+      id: s.id,
+      name: s.name,
+      category: s.category || 'General',
+      explicitNoteIds: cleanExplicit,
+      noteIds: new Set(cleanExplicit),
+      isAuto: false
+    };
+  });
   
   // --- 1. Find Connected Components ---
   const adj = {};
@@ -510,6 +610,8 @@ function computeSprintsAndMembership(flow) {
         });
       }
       if (comp.length >= 2) {
+        // Sort component IDs deterministically so auto-sprint IDs stay stable
+        comp.sort();
         components.push(comp);
       }
     }
@@ -542,15 +644,19 @@ function computeSprintsAndMembership(flow) {
     }
   });
   
-  // --- 3. Downstream BFS Propagation ---
+  // --- 3. Downstream & Upstream BFS Propagation ---
   const downstreamAdjacency = {};
   flow.notes.forEach(n => downstreamAdjacency[n.id] = []);
   const upstreamAdjacency = {};
   flow.notes.forEach(n => upstreamAdjacency[n.id] = []);
   
   flow.connections.forEach(conn => {
-    if (downstreamAdjacency[conn.from]) downstreamAdjacency[conn.from].push(conn.to);
-    if (upstreamAdjacency[conn.to]) upstreamAdjacency[conn.to].push(conn.from);
+    if (downstreamAdjacency[conn.from] && validNoteIds.has(conn.to)) {
+      downstreamAdjacency[conn.from].push(conn.to);
+    }
+    if (upstreamAdjacency[conn.to] && validNoteIds.has(conn.from)) {
+      upstreamAdjacency[conn.to].push(conn.from);
+    }
   });
   
   sprints.forEach(sprint => {
@@ -559,11 +665,13 @@ function computeSprintsAndMembership(flow) {
     
     while (queue.length > 0) {
       const curr = queue.shift();
+      if (!validNoteIds.has(curr)) continue;
+
       sprint.noteIds.add(curr);
       noteSprints[curr].add(sprint.id);
       
       // Downstream propagation (always active)
-      downstreamAdjacency[curr].forEach(child => {
+      (downstreamAdjacency[curr] || []).forEach(child => {
         if (!visited.has(child)) {
           visited.add(child);
           queue.push(child);
@@ -571,9 +679,8 @@ function computeSprintsAndMembership(flow) {
       });
       
       // Upstream propagation (blocks at boundary root nodes of OTHER sprints)
-      upstreamAdjacency[curr].forEach(parent => {
+      (upstreamAdjacency[curr] || []).forEach(parent => {
         if (!visited.has(parent)) {
-          // Check if parent is explicitly bound to any other sprint
           const isExplicitElsewhere = sprints.some(other => 
             other.id !== sprint.id && other.explicitNoteIds.includes(parent)
           );
@@ -610,7 +717,7 @@ function computeSprintsAndMembership(flow) {
   const activeSprints = [];
   const archivedSprints = [];
   sprints.forEach(s => {
-    if (s.status === 'completed') archivedSprints.push(s);
+    if (s.status === 'completed' && s.noteIds.size > 0) archivedSprints.push(s);
     else activeSprints.push(s);
   });
   
@@ -623,7 +730,7 @@ function computeSprintsAndMembership(flow) {
     
     noteSprintIds.forEach(sid => {
       const spr = sprints.find(s => s.id === sid);
-      if (spr && spr.status !== 'completed') {
+      if (spr && !(spr.status === 'completed' && spr.noteIds.size > 0)) {
         inActiveSprint = true;
       }
     });
@@ -650,13 +757,18 @@ function computeSprintsAndMembership(flow) {
 // --- Dynamic CRUD for notes ---
 function createNewNote(status = 'open') {
   const flow = getActiveFlow();
+  const computed = computeSprintsAndMembership(flow);
   
   const rect = canvasContainer.getBoundingClientRect();
-  const centerX = rect.width / 2;
-  const centerY = rect.height / 2;
+  const centerX = (rect.width || window.innerWidth) / 2;
+  const centerY = (rect.height || window.innerHeight) / 2;
   
-  const canvasX = Math.round((centerX - state.panX) / state.zoom) - 140;
-  const canvasY = Math.round((centerY - state.panY) / state.zoom) - 160;
+  // Offset slightly if another note is already at the exact center
+  const baseCanvasX = Math.round((centerX - state.panX) / state.zoom) - 140;
+  const baseCanvasY = Math.round((centerY - state.panY) / state.zoom) - 160;
+  const overlapCount = flow.notes.filter(n => Math.abs(n.x - baseCanvasX) < 40 && Math.abs(n.y - baseCanvasY) < 40).length;
+  const canvasX = baseCanvasX + (overlapCount * 20);
+  const canvasY = baseCanvasY + (overlapCount * 20);
   
   const id = 'note-' + Date.now();
   const colors = ['hsla(210, 70%, 25%, 0.6)', 'hsla(270, 65%, 25%, 0.6)', 'hsla(25, 75%, 25%, 0.6)', 'hsla(140, 60%, 22%, 0.6)'];
@@ -678,13 +790,52 @@ function createNewNote(status = 'open') {
   
   flow.notes.push(newNote);
   
-  // If we spawn inside a specific Sprint Kanban View, automatically assign explicitly
-  if (state.currentView === 'kanban' && state.kanbanActiveView.startsWith('sprint-')) {
-    const sprintId = state.kanbanActiveView.replace('sprint-', '');
-    const sprint = flow.sprints.find(s => s.id === sprintId);
-    if (sprint) {
-      if (!sprint.explicitNoteIds) sprint.explicitNoteIds = [];
-      sprint.explicitNoteIds.push(id);
+  // Assign sprint or switch subview so the newly created note is immediately visible
+  if (state.currentView === 'kanban') {
+    if (state.kanbanActiveView.startsWith('sprint-')) {
+      const sprintId = state.kanbanActiveView.replace('sprint-', '');
+      const manualSprint = flow.sprints.find(s => s.id === sprintId);
+      if (manualSprint) {
+        if (!manualSprint.explicitNoteIds) manualSprint.explicitNoteIds = [];
+        manualSprint.explicitNoteIds.push(id);
+      } else {
+        // Viewing an auto-sprint in Kanban: promote it to a manual sprint or add note to backlog
+        const autoSprint = computed.sprints.find(s => s.id === sprintId && s.isAuto);
+        if (autoSprint) {
+          const promoted = {
+            id: 'sprint-' + Date.now(),
+            name: autoSprint.name,
+            category: autoSprint.category,
+            explicitNoteIds: [...autoSprint.explicitNoteIds, id]
+          };
+          flow.sprints.push(promoted);
+          state.kanbanActiveView = `sprint-${promoted.id}`;
+        }
+      }
+    } else if (state.kanbanActiveView === 'archive' && status !== 'completed') {
+      newNote.status = 'completed';
+    }
+  } else if (state.currentView === 'canvas') {
+    if (state.canvasSubView === 'sprints') {
+      // Find a matching manual sprint in the current filter, or switch to Backlog so note doesn't vanish
+      let targetSprint = flow.sprints.find(s => {
+        const compSprint = computed.activeSprints.find(cs => cs.id === s.id);
+        if (!compSprint) return false;
+        if (state.canvasGroupFilter !== 'all' && compSprint.category !== state.canvasGroupFilter) return false;
+        return true;
+      });
+      if (targetSprint) {
+        if (!targetSprint.explicitNoteIds) targetSprint.explicitNoteIds = [];
+        targetSprint.explicitNoteIds.push(id);
+        if (state.canvasStatusFilter !== 'all') {
+          state.canvasStatusFilter = 'all';
+        }
+      } else {
+        // No active manual sprint available: switch to Backlog subview so user sees their new note
+        state.canvasSubView = 'backlog';
+      }
+    } else if (state.canvasSubView === 'archive') {
+      newNote.status = 'completed';
     }
   }
   
@@ -692,8 +843,11 @@ function createNewNote(status = 'open') {
   
   if (state.currentView === 'canvas') {
     renderCanvas();
-    const input = document.querySelector(`[data-id="${id}"] .note-title-input`);
-    if (input) input.focus();
+    const input = document.querySelector(`.note-node[data-id="${id}"] .note-title-input`);
+    if (input) {
+      input.focus();
+      input.select();
+    }
   } else {
     renderKanban();
   }
@@ -728,10 +882,9 @@ function deleteNote(id) {
 function renderConnections() {
   const flow = getActiveFlow();
   
-  const paths = connectionsSvg.querySelectorAll('path:not([id])');
+  const paths = connectionsSvg.querySelectorAll('path:not([id]):not(.active-drag)');
   paths.forEach(p => p.remove());
   
-  // Respect visible canvas elements
   const visibleIds = window.visibleNoteIdsOnCanvas || new Set(flow.notes.map(n => n.id));
   
   flow.connections.forEach(conn => {
@@ -758,7 +911,7 @@ function renderConnections() {
           if (confirm('Delete this connection link?')) {
             flow.connections = flow.connections.filter(c => c.id !== conn.id);
             saveToLocalStorage();
-            renderConnections();
+            renderCanvas();
           }
         });
         
@@ -807,7 +960,7 @@ function renderCanvas() {
     notesToRender = flow.notes.filter(n => archivedNoteIds.has(n.id));
   } else {
     // Sprints Sub-View
-    let visibleSprints = computed.sprints.filter(s => s.status !== 'completed'); // exclude completed/archived
+    let visibleSprints = computed.activeSprints;
     
     if (state.canvasGroupFilter !== 'all') {
       visibleSprints = visibleSprints.filter(s => s.category === state.canvasGroupFilter);
@@ -843,24 +996,23 @@ function createNoteDOMNode(note) {
   div.style.top = `${note.y}px`;
   div.style.borderLeftColor = note.bgColor.replace('0.6', '0.9');
   
-  // Ports (Visible only if not in Backlog)
-  if (state.canvasSubView !== 'backlog') {
-    const inputPort = document.createElement('div');
-    inputPort.className = 'port port-input';
-    inputPort.dataset.id = note.id;
-    inputPort.title = 'Input dependency';
-    div.appendChild(inputPort);
-    
-    const outputPort = document.createElement('div');
-    outputPort.className = 'port port-output';
-    outputPort.dataset.id = note.id;
-    outputPort.title = 'Output link';
-    div.appendChild(outputPort);
-  }
+  // Ports allow connecting notes in Sprints and Backlog views
+  const inputPort = document.createElement('div');
+  inputPort.className = 'port port-input';
+  inputPort.dataset.id = note.id;
+  inputPort.title = 'Input dependency';
+  div.appendChild(inputPort);
+  
+  const outputPort = document.createElement('div');
+  outputPort.className = 'port port-output';
+  outputPort.dataset.id = note.id;
+  outputPort.title = 'Output link';
+  div.appendChild(outputPort);
   
   const { header } = buildNoteEditorBody(note, div, false);
 
-  header.addEventListener('mousedown', (e) => {
+  header.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
     if (e.target.closest('button') || e.target.closest('select') || e.target.closest('input')) return;
     e.preventDefault();
     
@@ -927,19 +1079,21 @@ function toggleColorPicker(note, colorBtn, cardEl) {
   cardEl.appendChild(popover);
   
   const closeHandler = (e) => {
-    if (!popover.contains(e.target) && e.target !== colorBtn) {
+    if (!popover.contains(e.target) && !colorBtn.contains(e.target)) {
       popover.remove();
-      document.removeEventListener('click', closeHandler);
+      document.removeEventListener('pointerdown', closeHandler);
     }
   };
-  setTimeout(() => document.addEventListener('click', closeHandler), 10);
+  setTimeout(() => document.addEventListener('pointerdown', closeHandler), 10);
 }
 
-// --- Vector Drawings ---
+// --- Vector Drawings (HiDPI & Downsampled) ---
 function resizeCanvasBacking(canvas) {
-  const rect = canvas.getBoundingClientRect();
-  canvas.width = rect.width;
-  canvas.height = rect.height;
+  const dpr = window.devicePixelRatio || 1;
+  const cssWidth = canvas.clientWidth || 280;
+  const cssHeight = canvas.clientHeight || 200;
+  canvas.width = Math.max(1, Math.round(cssWidth * dpr));
+  canvas.height = Math.max(1, Math.round(cssHeight * dpr));
 }
 
 function redrawVectorCanvas(canvas, strokes) {
@@ -950,7 +1104,7 @@ function redrawVectorCanvas(canvas, strokes) {
   const scaleY = canvas.height / CANVAS_HEIGHT_VIRTUAL;
   
   strokes.forEach(stroke => {
-    if (stroke.points.length < 1) return;
+    if (!stroke.points || stroke.points.length < 1) return;
     
     ctx.beginPath();
     ctx.strokeStyle = stroke.color;
@@ -961,9 +1115,13 @@ function redrawVectorCanvas(canvas, strokes) {
     const p0 = stroke.points[0];
     ctx.moveTo(p0.x * scaleX, p0.y * scaleY);
     
-    for (let i = 1; i < stroke.points.length; i++) {
-      const p = stroke.points[i];
-      ctx.lineTo(p.x * scaleX, p.y * scaleY);
+    if (stroke.points.length === 1) {
+      ctx.lineTo(p0.x * scaleX + 0.1, p0.y * scaleY + 0.1);
+    } else {
+      for (let i = 1; i < stroke.points.length; i++) {
+        const p = stroke.points[i];
+        ctx.lineTo(p.x * scaleX, p.y * scaleY);
+      }
     }
     ctx.stroke();
   });
@@ -985,12 +1143,16 @@ function initVectorCanvas(note, cardEl) {
     canvas.setPointerCapture(e.pointerId);
     cardEl.classList.add('drawing-active');
     
+    if (canvas.width <= 1 || canvas.height <= 1) {
+      resizeCanvasBacking(canvas);
+    }
+
     const rect = canvas.getBoundingClientRect();
-    const scaleX = CANVAS_WIDTH_VIRTUAL / rect.width;
-    const scaleY = CANVAS_HEIGHT_VIRTUAL / rect.height;
+    const scaleX = CANVAS_WIDTH_VIRTUAL / (rect.width || 1);
+    const scaleY = CANVAS_HEIGHT_VIRTUAL / (rect.height || 1);
     
-    const ptX = (e.clientX - rect.left) * scaleX;
-    const ptY = (e.clientY - rect.top) * scaleY;
+    const ptX = Math.round((e.clientX - rect.left) * scaleX * 10) / 10;
+    const ptY = Math.round((e.clientY - rect.top) * scaleY * 10) / 10;
     
     drawingStroke = {
       color: note.brushColor || '#f0f6fc',
@@ -999,6 +1161,7 @@ function initVectorCanvas(note, cardEl) {
     };
     
     note.drawing.strokes.push(drawingStroke);
+    redrawVectorCanvas(canvas, note.drawing.strokes);
   });
   
   canvas.addEventListener('pointermove', (e) => {
@@ -1006,12 +1169,17 @@ function initVectorCanvas(note, cardEl) {
     e.stopPropagation();
     
     const rect = canvas.getBoundingClientRect();
-    const scaleX = CANVAS_WIDTH_VIRTUAL / rect.width;
-    const scaleY = CANVAS_HEIGHT_VIRTUAL / rect.height;
+    const scaleX = CANVAS_WIDTH_VIRTUAL / (rect.width || 1);
+    const scaleY = CANVAS_HEIGHT_VIRTUAL / (rect.height || 1);
     
-    const ptX = (e.clientX - rect.left) * scaleX;
-    const ptY = (e.clientY - rect.top) * scaleY;
+    const ptX = Math.round((e.clientX - rect.left) * scaleX * 10) / 10;
+    const ptY = Math.round((e.clientY - rect.top) * scaleY * 10) / 10;
     
+    // Downsample points that are closer than 1.5 virtual units to prevent localStorage bloat
+    const lastPt = drawingStroke.points[drawingStroke.points.length - 1];
+    const distSq = (ptX - lastPt.x) ** 2 + (ptY - lastPt.y) ** 2;
+    if (distSq < 2.25) return;
+
     drawingStroke.points.push({ x: ptX, y: ptY });
     redrawVectorCanvas(canvas, note.drawing.strokes);
   });
@@ -1019,7 +1187,9 @@ function initVectorCanvas(note, cardEl) {
   const stopDrawing = (e) => {
     if (drawingStroke) {
       e.stopPropagation();
-      canvas.releasePointerCapture(e.pointerId);
+      if (canvas.hasPointerCapture(e.pointerId)) {
+        canvas.releasePointerCapture(e.pointerId);
+      }
       cardEl.classList.remove('drawing-active');
       drawingStroke = null;
       saveToLocalStorage();
@@ -1036,6 +1206,7 @@ function initGlobalListeners() {
     const port = e.target.closest('.port-output');
     if (port && state.currentView === 'canvas') {
       e.preventDefault();
+      e.stopPropagation();
       
       const nodeEl = port.closest('.note-node');
       activePortSrc = {
@@ -1045,7 +1216,7 @@ function initGlobalListeners() {
       };
       
       currentDraftConnection = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      currentDraftConnection.className.baseVal = 'active-drag';
+      currentDraftConnection.classList.add('active-drag');
       connectionsSvg.appendChild(currentDraftConnection);
     }
   });
@@ -1120,6 +1291,10 @@ function initGlobalListeners() {
             from: srcNodeId,
             to: destNodeId
           });
+          // If connected inside Backlog, switch to Sprints view so the newly formed Flow Sprint is shown
+          if (state.canvasSubView === 'backlog') {
+            state.canvasSubView = 'sprints';
+          }
           saveToLocalStorage();
         }
       }
@@ -1202,12 +1377,15 @@ function updateCanvasFiltersUI(computed) {
     
     // Populate Group
     const groupSelect = document.getElementById('filter-group-select');
-    const selectedGroup = state.canvasGroupFilter;
-    
     const categories = new Set();
     computed.activeSprints.forEach(s => {
       if (s.category) categories.add(s.category);
     });
+    
+    if (state.canvasGroupFilter !== 'all' && !categories.has(state.canvasGroupFilter)) {
+      state.canvasGroupFilter = 'all';
+    }
+    const selectedGroup = state.canvasGroupFilter;
     
     groupSelect.innerHTML = '<option value="all">All Groups</option>';
     categories.forEach(cat => {
@@ -1224,11 +1402,79 @@ function updateCanvasFiltersUI(computed) {
   }
 }
 
+// --- Kanban Static Listeners (Initialized Once) ---
+function initKanbanStaticListeners() {
+  ['open', 'in-progress', 'completed'].forEach(status => {
+    const listEl = document.getElementById(`list-${status}`);
+    if (listEl) {
+      initColumnDropZone(listEl, status);
+    }
+  });
+
+  document.querySelectorAll('.add-column-note-btn').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      const statusEl = e.currentTarget.closest('[data-status]');
+      const status = statusEl ? statusEl.dataset.status : 'open';
+      createNewNote(status);
+    });
+  });
+
+  const editSprintBtn = document.getElementById('edit-sprint-btn');
+  const deleteSprintBtn = document.getElementById('delete-sprint-btn');
+
+  if (editSprintBtn) {
+    editSprintBtn.addEventListener('click', () => {
+      if (!state.kanbanActiveView.startsWith('sprint-')) return;
+      const sprintId = state.kanbanActiveView.replace('sprint-', '');
+      const flow = getActiveFlow();
+      const sprint = flow.sprints.find(s => s.id === sprintId);
+      if (!sprint) return;
+
+      editingSprintId = sprint.id;
+      document.getElementById('sprint-modal-title').textContent = 'Edit Sprint';
+      document.getElementById('modal-sprint-name').value = sprint.name;
+      document.getElementById('modal-sprint-group').value = sprint.category || '';
+      document.getElementById('create-sprint-modal').classList.remove('hidden');
+      document.getElementById('modal-sprint-name').focus();
+    });
+  }
+
+  if (deleteSprintBtn) {
+    deleteSprintBtn.addEventListener('click', () => {
+      if (!state.kanbanActiveView.startsWith('sprint-')) return;
+      const sprintId = state.kanbanActiveView.replace('sprint-', '');
+      const flow = getActiveFlow();
+      const sprint = flow.sprints.find(s => s.id === sprintId);
+      if (!sprint) return;
+
+      if (confirm(`Delete sprint "${sprint.name}"? (Tasks inside this sprint will not be deleted.)`)) {
+        flow.sprints = flow.sprints.filter(s => s.id !== sprintId);
+        state.kanbanActiveView = 'backlog';
+        selectedNoteIds.clear();
+        saveToLocalStorage();
+        renderKanban();
+      }
+    });
+  }
+}
+
 // --- Kanban Sprint Selection Dropdown ---
 function updateKanbanSprintDropdown(computed) {
   const select = document.getElementById('kanban-sprint-select');
   if (!select) return;
   
+  // Validate that state.kanbanActiveView still exists in current computed options
+  const validValues = new Set(['backlog', 'archive']);
+  computed.activeSprints.forEach(s => validValues.add(`sprint-${s.id}`));
+
+  if (!validValues.has(state.kanbanActiveView)) {
+    if (computed.activeSprints.length > 0) {
+      state.kanbanActiveView = `sprint-${computed.activeSprints[0].id}`;
+    } else {
+      state.kanbanActiveView = 'backlog';
+    }
+  }
+
   select.innerHTML = '';
   
   const groups = {};
@@ -1263,7 +1509,6 @@ function updateKanbanSprintDropdown(computed) {
   optgroupSpecial.appendChild(optBacklog);
   
   const optArchive = document.createElement('option');
-  optArchive.value = 'archive';
   const archivedNoteIds = new Set(computed.archivedNotes.map(n => n.id));
   computed.archivedSprints.forEach(s => s.noteIds.forEach(id => archivedNoteIds.add(id)));
   const totalArchived = archivedNoteIds.size;
@@ -1275,9 +1520,21 @@ function updateKanbanSprintDropdown(computed) {
   
   select.appendChild(optgroupSpecial);
   
+  // Show/hide Sprint edit/delete buttons for manual sprints
+  const editSprintBtn = document.getElementById('edit-sprint-btn');
+  const deleteSprintBtn = document.getElementById('delete-sprint-btn');
+  const activeSprintId = state.kanbanActiveView.startsWith('sprint-')
+    ? state.kanbanActiveView.replace('sprint-', '')
+    : null;
+  const activeSprintObj = activeSprintId ? computed.sprints.find(s => s.id === activeSprintId) : null;
+  const isManualSprint = Boolean(activeSprintObj && !activeSprintObj.isAuto);
+
+  if (editSprintBtn) editSprintBtn.classList.toggle('hidden', !isManualSprint);
+  if (deleteSprintBtn) deleteSprintBtn.classList.toggle('hidden', !isManualSprint);
+
   select.onchange = (e) => {
     state.kanbanActiveView = e.target.value;
-    selectedNoteIds.clear(); // Clear checks when view shifts
+    selectedNoteIds.clear();
     saveToLocalStorage();
     renderKanban();
   };
@@ -1329,15 +1586,6 @@ function renderKanban() {
       const card = createKanbanCardDOM(note);
       listEl.appendChild(card);
     });
-    
-    initColumnDropZone(listEl, status);
-  });
-  
-  document.querySelectorAll('.add-column-note-btn').forEach(btn => {
-    btn.onclick = (e) => {
-      const status = e.target.closest('[data-status]').dataset.status;
-      createNewNote(status);
-    };
   });
   
   updateFloatingSelectBar();
@@ -1362,12 +1610,22 @@ function createKanbanCardDOM(note) {
     card.style.display = 'flex';
   });
   
-  // Selection Checkbox overlay
-  const checkboxContainer = document.createElement('div');
-  checkboxContainer.className = 'card-select-checkbox-container';
+  // Header
+  const header = document.createElement('div');
+  header.className = 'kanban-card-header';
+  
+  const title = document.createElement('span');
+  title.className = 'kanban-card-title';
+  title.textContent = note.title || 'Untitled';
+  header.appendChild(title);
+  
+  const headerControls = document.createElement('div');
+  headerControls.className = 'kanban-card-header-controls';
+
   const checkbox = document.createElement('input');
   checkbox.type = 'checkbox';
   checkbox.className = 'card-select-checkbox';
+  checkbox.title = 'Select task';
   checkbox.dataset.id = note.id;
   checkbox.checked = selectedNoteIds.has(note.id);
   checkbox.addEventListener('change', (e) => {
@@ -1379,25 +1637,14 @@ function createKanbanCardDOM(note) {
     }
     updateFloatingSelectBar();
   });
-  checkboxContainer.appendChild(checkbox);
-  card.appendChild(checkboxContainer);
-  
-  // Header
-  const header = document.createElement('div');
-  header.className = 'kanban-card-header';
-  
-  const title = document.createElement('span');
-  title.className = 'kanban-card-title';
-  title.textContent = note.title || 'Untitled';
-  header.appendChild(title);
-  
+  headerControls.appendChild(checkbox);
 
   const editBtn = document.createElement('button');
   editBtn.className = 'tool-btn edit-note-btn';
   editBtn.title = 'Edit Note';
   editBtn.style.padding = '2px';
   editBtn.innerHTML = `
-    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
       <path d="M12 20h9"></path>
       <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
     </svg>
@@ -1406,14 +1653,14 @@ function createKanbanCardDOM(note) {
     e.stopPropagation();
     openNoteEditorModal([note.id]);
   });
-  header.appendChild(editBtn);
+  headerControls.appendChild(editBtn);
 
   const delBtn = document.createElement('button');
   delBtn.className = 'tool-btn delete-note-btn';
   delBtn.title = 'Delete note';
   delBtn.style.padding = '2px';
   delBtn.innerHTML = `
-    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
       <polyline points="3 6 5 6 21 6"></polyline>
       <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
     </svg>
@@ -1424,7 +1671,9 @@ function createKanbanCardDOM(note) {
       deleteNote(note.id);
     }
   });
-  header.appendChild(delBtn);
+  headerControls.appendChild(delBtn);
+
+  header.appendChild(headerControls);
   card.appendChild(header);
   
   // Preview
@@ -1434,8 +1683,7 @@ function createKanbanCardDOM(note) {
     card.appendChild(previewCanvas);
     
     setTimeout(() => {
-      previewCanvas.width = previewCanvas.clientWidth;
-      previewCanvas.height = previewCanvas.clientHeight || 80;
+      resizeCanvasBacking(previewCanvas);
       redrawVectorCanvas(previewCanvas, note.drawing.strokes);
     }, 10);
   } else if (note.content) {
@@ -1517,21 +1765,25 @@ function initColumnDropZone(columnListEl, status) {
     if (note) {
       note.status = status;
       
+      // Find the card that now follows the dropped card in the visible column
       const cardElements = Array.from(columnListEl.querySelectorAll('.kanban-card'));
-      const newIndexInCol = cardElements.indexOf(document.querySelector(`.kanban-card[data-id="${noteId}"]`));
+      const droppedDomIndex = cardElements.findIndex(el => el.dataset.id === noteId);
+      const nextCardEl = droppedDomIndex !== -1 ? cardElements[droppedDomIndex + 1] : null;
+      const nextNoteId = nextCardEl ? nextCardEl.dataset.id : null;
       
+      // Remove note from current position in flow.notes
       flow.notes = flow.notes.filter(n => n.id !== noteId);
       
-      const colNotes = flow.notes.filter(n => n.status === status);
-      const otherNotes = flow.notes.filter(n => n.status !== status);
-      
-      if (newIndexInCol === -1 || newIndexInCol >= colNotes.length) {
-        colNotes.push(note);
+      if (nextNoteId) {
+        const targetIdx = flow.notes.findIndex(n => n.id === nextNoteId);
+        if (targetIdx !== -1) {
+          flow.notes.splice(targetIdx, 0, note);
+        } else {
+          flow.notes.push(note);
+        }
       } else {
-        colNotes.splice(newIndexInCol, 0, note);
+        flow.notes.push(note);
       }
-      
-      flow.notes = [...otherNotes, ...colNotes];
       
       saveToLocalStorage();
       renderKanban();
@@ -1557,8 +1809,10 @@ function getDragAfterElement(container, y) {
 function setupSelectionActions() {
   const clearBtn = document.getElementById('action-clear-select-btn');
   const createBtn = document.getElementById('action-create-sprint-btn');
+  const removeSprintBtn = document.getElementById('action-remove-from-sprint-btn');
   const addSelect = document.getElementById('action-add-sprint');
   const editSideBtn = document.getElementById('action-edit-side-btn');
+
   if (editSideBtn) {
     editSideBtn.onclick = () => {
       if (selectedNoteIds.size === 2) {
@@ -1566,7 +1820,6 @@ function setupSelectionActions() {
       }
     };
   }
-
   
   // Cancel selection
   clearBtn.onclick = () => {
@@ -1595,21 +1848,42 @@ function setupSelectionActions() {
       renderKanban();
     }
   };
+
+  // Remove selected tasks from active manual sprint
+  if (removeSprintBtn) {
+    removeSprintBtn.onclick = () => {
+      if (!state.kanbanActiveView.startsWith('sprint-')) return;
+      const sprintId = state.kanbanActiveView.replace('sprint-', '');
+      const flow = getActiveFlow();
+      const sprint = flow.sprints.find(s => s.id === sprintId);
+      if (sprint && sprint.explicitNoteIds) {
+        sprint.explicitNoteIds = sprint.explicitNoteIds.filter(id => !selectedNoteIds.has(id));
+        selectedNoteIds.clear();
+        saveToLocalStorage();
+        renderKanban();
+      }
+    };
+  }
   
   // Open Create Sprint Modal
   createBtn.onclick = () => {
+    editingSprintId = null;
+    document.getElementById('sprint-modal-title').textContent = 'Create New Sprint';
+    document.getElementById('modal-sprint-name').value = '';
+    document.getElementById('modal-sprint-group').value = '';
     document.getElementById('create-sprint-modal').classList.remove('hidden');
     document.getElementById('modal-sprint-name').focus();
   };
   
   // Modal Cancel
   document.getElementById('modal-cancel-btn').onclick = () => {
+    editingSprintId = null;
     document.getElementById('create-sprint-modal').classList.add('hidden');
     document.getElementById('modal-sprint-name').value = '';
     document.getElementById('modal-sprint-group').value = '';
   };
   
-  // Modal Submit
+  // Modal Submit (Create or Edit Sprint)
   document.getElementById('modal-submit-btn').onclick = () => {
     const name = document.getElementById('modal-sprint-name').value.trim();
     const category = document.getElementById('modal-sprint-group').value.trim() || 'General';
@@ -1622,26 +1896,30 @@ function setupSelectionActions() {
     const flow = getActiveFlow();
     if (!flow.sprints) flow.sprints = [];
     
-    const newSprint = {
-      id: 'sprint-' + Date.now(),
-      name: name,
-      category: category,
-      explicitNoteIds: Array.from(selectedNoteIds)
-    };
+    if (editingSprintId) {
+      const existing = flow.sprints.find(s => s.id === editingSprintId);
+      if (existing) {
+        existing.name = name;
+        existing.category = category;
+      }
+      editingSprintId = null;
+    } else {
+      const newSprint = {
+        id: 'sprint-' + Date.now(),
+        name: name,
+        category: category,
+        explicitNoteIds: Array.from(selectedNoteIds)
+      };
+      flow.sprints.push(newSprint);
+      selectedNoteIds.clear();
+      state.kanbanActiveView = `sprint-${newSprint.id}`;
+    }
     
-    flow.sprints.push(newSprint);
-    
-    // Clear selections & inputs
     document.getElementById('modal-sprint-name').value = '';
     document.getElementById('modal-sprint-group').value = '';
     document.getElementById('create-sprint-modal').classList.add('hidden');
     
-    selectedNoteIds.clear();
-    
-    // Switch Kanban active view to this newly created sprint
-    state.kanbanActiveView = `sprint-${newSprint.id}`;
     saveToLocalStorage();
-    
     renderKanban();
   };
 }
@@ -1650,34 +1928,43 @@ function updateFloatingSelectBar() {
   const bar = document.getElementById('floating-select-bar');
   const countText = document.getElementById('selected-count-text');
   const createBtn = document.getElementById('action-create-sprint-btn');
+  const removeSprintBtn = document.getElementById('action-remove-from-sprint-btn');
   const addSelect = document.getElementById('action-add-sprint');
   
   if (selectedNoteIds.size > 0 && state.currentView === 'kanban') {
     bar.classList.remove('hidden');
     countText.textContent = `${selectedNoteIds.size} task(s) selected`;
     
-    // "Create Sprint" requires at least 2 notes selected
-    createBtn.disabled = selectedNoteIds.size < 2;
-    createBtn.style.opacity = selectedNoteIds.size < 2 ? '0.5' : '1';
-    createBtn.style.pointerEvents = selectedNoteIds.size < 2 ? 'none' : 'auto';
+    // Allow creating a sprint with 1 or more selected tasks
+    createBtn.disabled = false;
+    createBtn.style.opacity = '1';
+    createBtn.style.pointerEvents = 'auto';
     
     const editSideBtn = document.getElementById('action-edit-side-btn');
     if (editSideBtn) {
-      if (selectedNoteIds.size === 2) {
-        editSideBtn.classList.remove('hidden');
-      } else {
-        editSideBtn.classList.add('hidden');
-      }
+      editSideBtn.classList.toggle('hidden', selectedNoteIds.size !== 2);
     }
 
-    
-    // Populate dropdown with user-defined sprints
     const flow = getActiveFlow();
     const computed = computeSprintsAndMembership(flow);
+
+    // Show "Remove from Sprint" if viewing a manual sprint and selected notes are explicitly in it
+    if (removeSprintBtn) {
+      const activeSprintId = state.kanbanActiveView.startsWith('sprint-')
+        ? state.kanbanActiveView.replace('sprint-', '')
+        : null;
+      const manualSprint = activeSprintId ? flow.sprints.find(s => s.id === activeSprintId) : null;
+      const canRemove = Boolean(
+        manualSprint &&
+        manualSprint.explicitNoteIds &&
+        Array.from(selectedNoteIds).some(id => manualSprint.explicitNoteIds.includes(id))
+      );
+      removeSprintBtn.classList.toggle('hidden', !canRemove);
+    }
     
+    // Populate dropdown with user-defined sprints
     addSelect.innerHTML = '<option value="" disabled selected>Add to existing sprint...</option>';
     computed.sprints.forEach(s => {
-      // Exclude completed/archived and implicit flow-sprints
       if (s.status !== 'completed' && !s.isAuto) {
         const opt = document.createElement('option');
         opt.value = s.id;
@@ -1689,7 +1976,6 @@ function updateFloatingSelectBar() {
     bar.classList.add('hidden');
   }
 }
-
 
 function buildNoteEditorBody(note, div, isModal = false) {
   // Header
@@ -1730,23 +2016,25 @@ function buildNoteEditorBody(note, div, isModal = false) {
     toggleColorPicker(note, colorBtn, div);
   });
   controls.appendChild(colorBtn);
-  
 
-  const editBtn = document.createElement('button');
-  editBtn.className = 'tool-btn edit-note-btn';
-  editBtn.title = 'Edit Note';
-  editBtn.style.padding = '2px';
-  editBtn.innerHTML = `
-    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-      <path d="M12 20h9"></path>
-      <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
-    </svg>
-  `;
-  editBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    openNoteEditorModal([note.id]);
-  });
-  header.appendChild(editBtn);
+  if (isModal) {
+    dragHandle.style.display = 'none';
+  } else {
+    const fsBtn = document.createElement('button');
+    fsBtn.className = 'tool-btn fullscreen-note-btn';
+    fsBtn.title = 'Expand Note';
+    fsBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <polyline points="15 3 21 3 21 9"></polyline>
+      <polyline points="9 21 3 21 3 15"></polyline>
+      <line x1="21" y1="3" x2="14" y2="10"></line>
+      <line x1="3" y1="21" x2="10" y2="14"></line>
+    </svg>`;
+    fsBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openNoteEditorModal([note.id]);
+    });
+    controls.appendChild(fsBtn);
+  }
 
   const delBtn = document.createElement('button');
   delBtn.className = 'tool-btn delete-note-btn';
@@ -1761,6 +2049,9 @@ function buildNoteEditorBody(note, div, isModal = false) {
     e.stopPropagation();
     if (confirm('Delete this sticky note card?')) {
       deleteNote(note.id);
+      if (isModal) {
+        document.getElementById('note-editor-modal').classList.add('hidden');
+      }
     }
   });
   controls.appendChild(delBtn);
@@ -1813,12 +2104,15 @@ function buildNoteEditorBody(note, div, isModal = false) {
   
   statusSel.addEventListener('change', (e) => {
     note.status = e.target.value;
-    div.className = `note-node status-${note.status}`;
-    div.style.borderLeftColor = note.bgColor.replace('0.6', '0.9');
+    if (!isModal) {
+      div.className = `note-node status-${note.status}`;
+      div.style.borderLeftColor = note.bgColor.replace('0.6', '0.9');
+    }
     saveToLocalStorage();
     
-    // Auto re-render canvas in case status shifts it out of filtered view
-    setTimeout(() => renderCanvas(), 10);
+    if (!isModal && state.currentView === 'canvas') {
+      setTimeout(() => renderCanvas(), 10);
+    }
   });
   
   toolbar.appendChild(statusSel);
@@ -1883,7 +2177,7 @@ function buildNoteEditorBody(note, div, isModal = false) {
     sizeSelect.appendChild(opt);
   });
   sizeSelect.addEventListener('change', (e) => {
-    note.brushSize = parseInt(e.target.value);
+    note.brushSize = parseInt(e.target.value, 10);
     saveToLocalStorage();
   });
   sketchToolbar.appendChild(sizeSelect);
@@ -1943,27 +2237,6 @@ function buildNoteEditorBody(note, div, isModal = false) {
       redrawVectorCanvas(canvasEl, []);
     }
   });
-  
-
-
-  if (isModal) {
-    dragHandle.style.display = 'none';
-  } else {
-    const fsBtn = document.createElement('button');
-    fsBtn.className = 'tool-btn fullscreen-note-btn';
-    fsBtn.title = 'Fullscreen';
-    fsBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-      <polyline points="15 3 21 3 21 9"></polyline>
-      <polyline points="9 21 3 21 3 15"></polyline>
-      <line x1="21" y1="3" x2="14" y2="10"></line>
-      <line x1="3" y1="21" x2="10" y2="14"></line>
-    </svg>`;
-    fsBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      openNoteEditorModal([note.id]);
-    });
-    controls.appendChild(fsBtn);
-  }
 
   if (isModal && note.activeTab === 'text') {
     setTimeout(() => textarea.focus(), 50);
@@ -1990,11 +2263,10 @@ function openNoteEditorModal(noteIds) {
     
     const { canvasEl } = buildNoteEditorBody(note, pane, true);
     
-    // For sketch init
     setTimeout(() => {
-       initVectorCanvas(note, pane);
-       resizeCanvasBacking(canvasEl);
-       redrawVectorCanvas(canvasEl, note.drawing.strokes);
+      initVectorCanvas(note, pane);
+      resizeCanvasBacking(canvasEl);
+      redrawVectorCanvas(canvasEl, note.drawing.strokes);
     }, 50);
     
     grid.appendChild(pane);
@@ -2003,9 +2275,27 @@ function openNoteEditorModal(noteIds) {
   modal.classList.remove('hidden');
 }
 
-document.getElementById('close-editor-modal-btn').addEventListener('click', () => {
-  document.getElementById('note-editor-modal').classList.add('hidden');
-  saveToLocalStorage();
-  renderCanvas();
-  renderKanban();
+function closeNoteEditorModal() {
+  const modal = document.getElementById('note-editor-modal');
+  if (modal.classList.contains('hidden')) return;
+  modal.classList.add('hidden');
+  saveToLocalStorage(true);
+  if (state.currentView === 'canvas') {
+    renderCanvas();
+  } else {
+    renderKanban();
+  }
+}
+
+document.getElementById('close-editor-modal-btn').addEventListener('click', closeNoteEditorModal);
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    closeNoteEditorModal();
+    const sprintModal = document.getElementById('create-sprint-modal');
+    if (sprintModal && !sprintModal.classList.contains('hidden')) {
+      editingSprintId = null;
+      sprintModal.classList.add('hidden');
+    }
+  }
 });
