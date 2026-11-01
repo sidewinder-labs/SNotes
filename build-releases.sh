@@ -65,6 +65,29 @@ docker run --rm \
     chown -R "'"$(id -u):$(id -g)"'" /workspace/releases /workspace/dist /workspace/src-tauri/target || true
   '
 
+if command -v flatpak >/dev/null 2>&1 && [ -f src-tauri/target/release/snotes ]; then
+  echo "--> [5/5] Building Flatpak bundle (SNotes_1.0.0_x86_64.flatpak)..."
+  rm -rf build-dir flatpak-repo
+  mkdir -p build-dir/files/bin build-dir/files/share/icons/hicolor/scalable/apps build-dir/files/share/applications
+  cp src-tauri/target/release/snotes build-dir/files/bin/snotes
+  chmod 755 build-dir/files/bin/snotes
+  cp logo.svg build-dir/files/share/icons/hicolor/scalable/apps/com.flownotes.app.svg
+  cp com.flownotes.app.desktop build-dir/files/share/applications/com.flownotes.app.desktop
+  printf "[Application]\nname=com.flownotes.app\nruntime=org.gnome.Platform/x86_64/50\nsdk=org.gnome.Sdk/x86_64/50\ncommand=snotes\n" > build-dir/metadata
+  flatpak build-finish build-dir \
+    --command=snotes \
+    --share=ipc \
+    --socket=wayland \
+    --socket=fallback-x11 \
+    --device=dri \
+    --share=network \
+    --env=WEBKIT_DISABLE_DMABUF_RENDERER=1 \
+    --env=WEBKIT_DISABLE_COMPOSITING_MODE=1
+  flatpak build-export --disable-sandbox flatpak-repo build-dir
+  flatpak build-bundle flatpak-repo releases/SNotes_1.0.0_x86_64.flatpak com.flownotes.app
+  rm -rf build-dir flatpak-repo
+fi
+
 echo ""
 echo "=========================================="
 echo " Build Complete! Artifacts in ./releases:"
