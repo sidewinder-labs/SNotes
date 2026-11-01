@@ -1,9 +1,11 @@
 node_modules/
 dist/
+releases/
 src-tauri/target/
 src-tauri/gen/
 .flatpak-builder/
 build-dir/
+flatpak-repo/
 __pycache__/
 *.pyc
 .DS_Store
