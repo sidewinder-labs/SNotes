@@ -10,6 +10,7 @@ echo " Building SNotes Installers via Docker"
 echo " Output folder: ./releases/"
 echo "=========================================="
 
+if [ ! -f releases/SNotes_1.0.0_amd64.AppImage ] || [ ! -f releases/SNotes_1.0.0_x64-setup.exe ]; then
 docker run --rm \
   -v "$PWD:/workspace" \
   -w /workspace \
@@ -56,7 +57,11 @@ docker run --rm \
     fi
 
     echo "--> [4/4] Building Windows NSIS Installer (.exe)..."
-    cargo tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc --bundles nsis || cargo tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc
+    if [ ! -f src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/SNotes_1.0.0_x64-setup.exe ]; then
+      cargo tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc --bundles nsis || cargo tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc
+    else
+      echo "Windows NSIS Installer already built, skipping..."
+    fi
 
     echo "--> Copying artifacts to /workspace/releases/ ..."
     mkdir -p /workspace/releases
@@ -64,29 +69,85 @@ docker run --rm \
     find src-tauri/target/x86_64-pc-windows-msvc/release/bundle -type f \( -name "*.exe" -o -name "*.msi" \) -exec cp -v {} /workspace/releases/ \; || true
     chown -R "'"$(id -u):$(id -g)"'" /workspace/releases /workspace/dist /workspace/src-tauri/target || true
   '
+else
+  echo "--> [1-4/6] Linux & Windows desktop bundles already present in ./releases/, skipping..."
+fi
 
 if command -v flatpak >/dev/null 2>&1 && [ -f src-tauri/target/release/snotes ]; then
-  echo "--> [5/5] Building Flatpak bundle (SNotes_1.0.0_x86_64.flatpak)..."
-  rm -rf build-dir flatpak-repo
-  mkdir -p build-dir/files/bin build-dir/files/share/icons/hicolor/scalable/apps build-dir/files/share/applications
-  cp src-tauri/target/release/snotes build-dir/files/bin/snotes
-  chmod 755 build-dir/files/bin/snotes
-  cp logo.svg build-dir/files/share/icons/hicolor/scalable/apps/com.flownotes.app.svg
-  cp com.flownotes.app.desktop build-dir/files/share/applications/com.flownotes.app.desktop
-  printf "[Application]\nname=com.flownotes.app\nruntime=org.gnome.Platform/x86_64/50\nsdk=org.gnome.Sdk/x86_64/50\ncommand=snotes\n" > build-dir/metadata
-  flatpak build-finish build-dir \
-    --command=snotes \
-    --share=ipc \
-    --socket=wayland \
-    --socket=fallback-x11 \
-    --device=dri \
-    --share=network \
-    --env=WEBKIT_DISABLE_DMABUF_RENDERER=1 \
-    --env=WEBKIT_DISABLE_COMPOSITING_MODE=1
-  flatpak build-export --disable-sandbox flatpak-repo build-dir
-  flatpak build-bundle flatpak-repo releases/SNotes_1.0.0_x86_64.flatpak com.flownotes.app
-  rm -rf build-dir flatpak-repo
+  if [ ! -f releases/SNotes_1.0.0_x86_64.flatpak ]; then
+    echo "--> [5/6] Building Flatpak bundle (SNotes_1.0.0_x86_64.flatpak)..."
+    rm -rf build-dir flatpak-repo
+    mkdir -p build-dir/files/bin build-dir/files/share/icons/hicolor/scalable/apps build-dir/files/share/applications
+    cp src-tauri/target/release/snotes build-dir/files/bin/snotes
+    chmod 755 build-dir/files/bin/snotes
+    cp logo.svg build-dir/files/share/icons/hicolor/scalable/apps/com.flownotes.app.svg
+    cp com.flownotes.app.desktop build-dir/files/share/applications/com.flownotes.app.desktop
+    printf "[Application]\nname=com.flownotes.app\nruntime=org.gnome.Platform/x86_64/50\nsdk=org.gnome.Sdk/x86_64/50\ncommand=snotes\n" > build-dir/metadata
+    flatpak build-finish build-dir \
+      --command=snotes \
+      --share=ipc \
+      --socket=wayland \
+      --socket=fallback-x11 \
+      --device=dri \
+      --share=network \
+      --env=WEBKIT_DISABLE_DMABUF_RENDERER=1 \
+      --env=WEBKIT_DISABLE_COMPOSITING_MODE=1
+    flatpak build-export --disable-sandbox flatpak-repo build-dir
+    flatpak build-bundle flatpak-repo releases/SNotes_1.0.0_x86_64.flatpak com.flownotes.app
+    rm -rf build-dir flatpak-repo
+  else
+    echo "--> [5/6] Flatpak bundle already built, skipping..."
+  fi
 fi
+
+echo "--> [6/6] Building Android APK (SNotes_1.0.0_android.apk) via Docker..."
+docker run --rm \
+  -v "$PWD:/workspace" \
+  -w /workspace \
+  ubuntu:24.04 \
+  bash -c '
+    set -euo pipefail
+    export DEBIAN_FRONTEND=noninteractive
+
+    apt-get update -qq
+    apt-get install -y -qq --no-install-recommends \
+      openjdk-21-jdk-headless \
+      nodejs \
+      npm \
+      wget \
+      unzip \
+      ca-certificates
+
+    export ANDROID_HOME=/opt/android-sdk
+    mkdir -p "$ANDROID_HOME/cmdline-tools"
+    wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -O /tmp/cmdtools.zip
+    unzip -q /tmp/cmdtools.zip -d "$ANDROID_HOME/cmdline-tools"
+    mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+
+    yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+    "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-34" "build-tools;34.0.0" >/dev/null
+
+    npm install --no-audit --no-fund
+    mkdir -p dist
+    cp index.html app.js styles.css sw.js manifest.json logo.svg dist/
+
+    if [ ! -d android ]; then
+      npx cap add android
+    else
+      npx cap sync android
+    fi
+
+    # Copy custom app icons from src-tauri/icons/android into the Capacitor Android res folder
+    cp -rf src-tauri/icons/android/mipmap-* android/app/src/main/res/ 2>/dev/null || true
+    cp -rf src-tauri/icons/android/values/* android/app/src/main/res/values/ 2>/dev/null || true
+
+    cd android
+    chmod +x gradlew
+    ./gradlew assembleDebug --no-daemon
+
+    cp -v app/build/outputs/apk/debug/app-debug.apk /workspace/releases/SNotes_1.0.0_android.apk
+    chown -R "'"$(id -u):$(id -g)"'" /workspace/releases /workspace/android /workspace/node_modules /workspace/package-lock.json || true
+  '
 
 echo ""
 echo "=========================================="

@@ -1,6 +1,6 @@
 {
   "appId": "com.flownotes.app",
-  "appName": "FlowNotes",
+  "appName": "SNotes",
   "webDir": "./dist",
   "bundledWebRuntime": false
 }
