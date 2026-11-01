@@ -24,7 +24,7 @@
       
       <div class="control-section">
         <!-- Sidebar Toggle -->
-        <button id="toggle-sidebar-btn" class="btn" title="Manage Flows">
+        <button id="toggle-sidebar-btn" class="btn" title="Manage Flows & Backups">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
             <line x1="9" y1="3" x2="9" y2="21" />
@@ -76,7 +76,7 @@
     </div>
     
     <!-- Flows Sidebar (Drawer) -->
-    <aside id="flows-sidebar" class="flows-sidebar">
+    <aside id="flows-sidebar" class="flows-sidebar collapsed">
       <div class="sidebar-header">
         <span class="sidebar-title">My Flows / Sprints</span>
         <button id="close-sidebar-btn" class="tool-btn" title="Close">
@@ -91,9 +91,34 @@
         <!-- Rendered dynamically -->
       </div>
       
-      <div style="display: flex; gap: 8px; margin-top: 16px;">
-        <input type="text" id="new-flow-input" placeholder="New Flow name..." style="flex: 1; padding: 8px; border-radius: 6px; border: 1px solid var(--border-color); background: rgba(0,0,0,0.2); color: #fff; outline: none; font-size: 13px; font-family: var(--font-sans);">
-        <button id="create-flow-btn" class="btn" style="padding: 8px 12px;">Create</button>
+      <div class="sidebar-create-flow">
+        <input type="text" id="new-flow-input" placeholder="New Flow name...">
+        <button id="create-flow-btn" class="btn">Create</button>
+      </div>
+
+      <div class="sidebar-divider"></div>
+
+      <div class="sidebar-backup-section">
+        <span class="sidebar-subtitle">Backup & Restore</span>
+        <div class="sidebar-backup-actions">
+          <button id="export-data-btn" class="btn btn-sm" title="Export all flows and notes as JSON">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="7 10 12 15 17 10"/>
+              <line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+            Export JSON
+          </button>
+          <button id="import-data-btn" class="btn btn-sm" title="Import flows and notes from JSON">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="17 8 12 3 7 8"/>
+              <line x1="12" y1="3" x2="12" y2="15"/>
+            </svg>
+            Import JSON
+          </button>
+          <input type="file" id="import-file-input" accept=".json,application/json" class="hidden">
+        </div>
       </div>
     </aside>
     
@@ -154,9 +179,21 @@
       <!-- Kanban Mode View -->
       <section id="kanban-view" class="workspace-view hidden">
         <div class="kanban-subheader">
-          <div style="display: flex; align-items: center; gap: 10px;">
-            <label for="kanban-sprint-select" style="font-size: 14px; font-weight: 500; color: var(--text-secondary);">Sprint / View:</label>
+          <div class="kanban-sprint-controls">
+            <label for="kanban-sprint-select" class="kanban-sprint-label">Sprint / View:</label>
             <select id="kanban-sprint-select" style="min-width: 220px;"></select>
+            <button id="edit-sprint-btn" class="tool-btn hidden" title="Rename / Edit Sprint">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M12 20h9"></path>
+                <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+              </svg>
+            </button>
+            <button id="delete-sprint-btn" class="tool-btn delete-note-btn hidden" title="Delete Sprint (keeps notes)">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="3 6 5 6 21 6"></polyline>
+                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+              </svg>
+            </button>
           </div>
         </div>
         
@@ -170,7 +207,7 @@
                 <h3>Open</h3>
                 <span class="card-count" id="count-open">0</span>
               </div>
-              <button class="tool-btn add-column-note-btn" title="Add Note in Column">
+              <button class="tool-btn add-column-note-btn" data-status="open" title="Add Note in Column">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
                   <line x1="12" y1="5" x2="12" y2="19"></line>
                   <line x1="5" y1="12" x2="19" y2="12"></line>
@@ -195,7 +232,7 @@
                 <h3>In Progress</h3>
                 <span class="card-count" id="count-in-progress">0</span>
               </div>
-              <button class="tool-btn add-column-note-btn" title="Add Note in Column">
+              <button class="tool-btn add-column-note-btn" data-status="in-progress" title="Add Note in Column">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
                   <line x1="12" y1="5" x2="12" y2="19"></line>
                   <line x1="5" y1="12" x2="19" y2="12"></line>
@@ -220,7 +257,7 @@
                 <h3>Completed</h3>
                 <span class="card-count" id="count-completed">0</span>
               </div>
-              <button class="tool-btn add-column-note-btn" title="Add Note in Column">
+              <button class="tool-btn add-column-note-btn" data-status="completed" title="Add Note in Column">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
                   <line x1="12" y1="5" x2="12" y2="19"></line>
                   <line x1="5" y1="12" x2="19" y2="12"></line>
@@ -252,16 +289,17 @@
           <option value="" disabled selected>Add to existing sprint...</option>
         </select>
         <button id="action-create-sprint-btn" class="btn btn-primary">Create New Sprint</button>
+        <button id="action-remove-from-sprint-btn" class="btn btn-danger hidden">Remove from Sprint</button>
         <button id="action-edit-side-btn" class="btn hidden">Edit Side-by-Side</button>
         <button id="action-clear-select-btn" class="btn">Cancel</button>
       </div>
     </div>
   </div>
 
-  <!-- Create Sprint Modal -->
+  <!-- Create / Edit Sprint Modal -->
   <div id="create-sprint-modal" class="modal-overlay hidden">
     <div class="modal-content glass">
-      <h3>Create New Sprint</h3>
+      <h3 id="sprint-modal-title">Create New Sprint</h3>
       <div class="form-group">
         <label for="modal-sprint-name">Sprint Name</label>
         <input type="text" id="modal-sprint-name" placeholder="e.g. Auth Implementation">
@@ -272,7 +310,7 @@
       </div>
       <div class="modal-footer">
         <button id="modal-cancel-btn" class="btn">Cancel</button>
-        <button id="modal-submit-btn" class="btn btn-primary">Create</button>
+        <button id="modal-submit-btn" class="btn btn-primary">Save</button>
       </div>
     </div>
   </div>

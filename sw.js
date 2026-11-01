@@ -1,9 +1,10 @@
 /**
  * FlowNotes - Service Worker
- * Handles offline caching of static assets to support local standalone PWA installations.
+ * Uses a Network-First falling back to Cache strategy for app assets
+ * so updates are reflected immediately while preserving full offline PWA support.
  */
 
-const CACHE_NAME = 'flownotes-v1';
+const CACHE_NAME = 'flownotes-v2';
 const ASSETS = [
   './',
   './index.html',
@@ -13,11 +14,10 @@ const ASSETS = [
   './manifest.json'
 ];
 
-// Cache all core assets during installation
+// Pre-cache all core assets during installation
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
-      console.log('[Service Worker] Pre-caching static assets');
       return cache.addAll(ASSETS);
     }).then(() => self.skipWaiting())
   );
@@ -30,7 +30,6 @@ self.addEventListener('activate', (event) => {
       return Promise.all(
         cacheNames.map((cache) => {
           if (cache !== CACHE_NAME) {
-            console.log('[Service Worker] Deleting old cache:', cache);
             return caches.delete(cache);
           }
         })
@@ -39,36 +38,27 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// Cache-first fallback to network strategy for cached resources
+// Network-first fallback to cache for same-origin requests
 self.addEventListener('fetch', (event) => {
-  // Only handle HTTP/S requests (skips chrome-extension:// etc.)
-  if (!event.request.url.startsWith(self.location.origin)) {
+  if (event.request.method !== 'GET' || !event.request.url.startsWith(self.location.origin)) {
     return;
   }
-  
+
   event.respondWith(
-    caches.match(event.request).then((cachedResponse) => {
-      if (cachedResponse) {
-        return cachedResponse;
-      }
-      
-      return fetch(event.request).then((response) => {
-        // Return valid response or clone it to store dynamically if needed
-        if (!response || response.status !== 200 || response.type !== 'basic') {
-          return response;
+    fetch(event.request)
+      .then((networkResponse) => {
+        if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
+          const responseToCache = networkResponse.clone();
+          caches.open(CACHE_NAME).then((cache) => {
+            cache.put(event.request, responseToCache);
+          });
         }
-        
-        // Cache resources loaded dynamically
-        const responseToCache = response.clone();
-        caches.open(CACHE_NAME).then((cache) => {
-          cache.put(event.request, responseToCache);
+        return networkResponse;
+      })
+      .catch(() => {
+        return caches.match(event.request).then((cachedResponse) => {
+          return cachedResponse || caches.match('./index.html');
         });
-        
-        return response;
-      });
-    }).catch(() => {
-      // Fallback offline experience if both cache and network fail
-      return caches.match('./index.html');
-    })
+      })
   );
 });
