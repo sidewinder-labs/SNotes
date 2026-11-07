@@ -640,6 +640,7 @@ select:focus {
   color: var(--text-primary);
   caret-color: var(--color-primary);
   user-select: text;
+  touch-action: pan-y;
 }
 
 .code-editor-container.has-highlight .note-textarea {
@@ -670,6 +671,7 @@ select:focus {
   padding: 12px 14px;
   overflow-y: auto;
   user-select: text;
+  touch-action: pan-y;
   font-size: 13px;
   line-height: 1.6;
   color: var(--text-primary);
