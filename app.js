@@ -62,6 +62,8 @@ let dragNodeOffset = { x: 0, y: 0 };
 let isPanning = false;
 let panStart = { x: 0, y: 0 };
 let panOffset = { x: 0, y: 0 };
+let isCanvasPinching = false;
+let canvasPinchState = null;
 
 // Active connection drawing states
 let activePortSrc = null;
@@ -808,6 +810,7 @@ function updateCanvasTransform() {
 
 function initCanvasListeners() {
   canvasContainer.addEventListener('pointerdown', (e) => {
+    if (isCanvasPinching) return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     const isHeader = e.target.closest('.note-header') || e.target.closest('.drag-handle');
     const isPort = e.target.closest('.port');
@@ -822,6 +825,70 @@ function initCanvasListeners() {
       panOffset.y = state.panY;
     }
   });
+
+  // Two-finger pinch-to-zoom & pan on the main canvas (mobile / touchscreens)
+  canvasContainer.addEventListener('touchstart', (e) => {
+    if (e.target.closest('.sketch-canvas')) return;
+    if (e.touches.length >= 2) {
+      e.preventDefault();
+      isCanvasPinching = true;
+      isPanning = false;
+      if (dragNode) {
+        const cardEl = document.querySelector(`.note-node[data-id="${dragNode.id}"]`);
+        if (cardEl) cardEl.style.zIndex = 5;
+        dragNode = null;
+      }
+
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      const rect = canvasContainer.getBoundingClientRect();
+      const midX = (t0.clientX + t1.clientX) / 2 - rect.left;
+      const midY = (t0.clientY + t1.clientY) / 2 - rect.top;
+      const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+
+      canvasPinchState = {
+        dist0: Math.max(dist, 10),
+        zoom0: state.zoom,
+        worldX: (midX - state.panX) / state.zoom,
+        worldY: (midY - state.panY) / state.zoom
+      };
+    }
+  }, { passive: false });
+
+  canvasContainer.addEventListener('touchmove', (e) => {
+    if (!isCanvasPinching || !canvasPinchState || e.touches.length < 2) return;
+    if (e.target.closest('.sketch-canvas')) return;
+    e.preventDefault();
+
+    const t0 = e.touches[0];
+    const t1 = e.touches[1];
+    const rect = canvasContainer.getBoundingClientRect();
+    const midX = (t0.clientX + t1.clientX) / 2 - rect.left;
+    const midY = (t0.clientY + t1.clientY) / 2 - rect.top;
+    const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+
+    const newZoom = Math.min(Math.max(canvasPinchState.zoom0 * (dist / canvasPinchState.dist0), 0.15), 3.0);
+    state.zoom = newZoom;
+    state.panX = midX - canvasPinchState.worldX * newZoom;
+    state.panY = midY - canvasPinchState.worldY * newZoom;
+
+    updateCanvasTransform();
+  }, { passive: false });
+
+  const endCanvasPinch = (e) => {
+    if (!isCanvasPinching) return;
+    if (e.touches.length === 0) {
+      isCanvasPinching = false;
+      canvasPinchState = null;
+      canvasContainer.style.cursor = 'grab';
+      saveToLocalStorage();
+    } else if (e.touches.length === 1) {
+      // Wait until last finger lifts before allowing single-finger pan again so viewport doesn't jump
+      canvasPinchState = null;
+    }
+  };
+  canvasContainer.addEventListener('touchend', endCanvasPinch);
+  canvasContainer.addEventListener('touchcancel', endCanvasPinch);
   
   canvasContainer.addEventListener('wheel', (e) => {
     // Allow scrolling inside note textareas, markdown preview, or zooming inside a sketch canvas
@@ -1652,6 +1719,7 @@ function initVectorCanvas(note, cardEl) {
   let isErasing = false;
   let isPanningSketch = false;
   let sketchPanStart = { x: 0, y: 0, panX: 0, panY: 0 };
+  let sketchPinchState = null;
 
   const zoomBadge = cardEl.querySelector('.sketch-zoom-badge');
   const updateZoomBadge = () => {
@@ -1685,8 +1753,77 @@ function initVectorCanvas(note, cardEl) {
       offsetY
     };
   };
+
+  // Two-finger pinch-to-zoom & pan inside the note sketch canvas (mobile / touchscreens)
+  canvas.addEventListener('touchstart', (e) => {
+    if (e.touches.length >= 2) {
+      e.preventDefault();
+      e.stopPropagation();
+
+      // Remove accidental short dot/stroke started by the first finger right before pinching
+      if (drawingStroke && drawingStroke.points && drawingStroke.points.length <= 8) {
+        const idx = note.drawing.strokes.indexOf(drawingStroke);
+        if (idx !== -1) note.drawing.strokes.splice(idx, 1);
+      }
+      drawingStroke = null;
+      isErasing = false;
+      isPanningSketch = false;
+
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      const midCoords = getLocalSketchCoords({
+        clientX: (t0.clientX + t1.clientX) / 2,
+        clientY: (t0.clientY + t1.clientY) / 2
+      });
+      const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+
+      sketchPinchState = {
+        dist0: Math.max(dist, 10),
+        zoom0: note.drawing.zoom || 1,
+        worldX: midCoords.x,
+        worldY: midCoords.y
+      };
+      redrawVectorCanvas(canvas, note);
+    }
+  }, { passive: false });
+
+  canvas.addEventListener('touchmove', (e) => {
+    if (!sketchPinchState || e.touches.length < 2) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const t0 = e.touches[0];
+    const t1 = e.touches[1];
+    const midCoords = getLocalSketchCoords({
+      clientX: (t0.clientX + t1.clientX) / 2,
+      clientY: (t0.clientY + t1.clientY) / 2
+    });
+    const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+
+    const newZoom = Math.min(Math.max(sketchPinchState.zoom0 * (dist / sketchPinchState.dist0), 0.25), 5.0);
+    note.drawing.zoom = newZoom;
+    note.drawing.panX = midCoords.offsetX - sketchPinchState.worldX * newZoom;
+    note.drawing.panY = midCoords.offsetY - sketchPinchState.worldY * newZoom;
+
+    updateZoomBadge();
+    redrawVectorCanvas(canvas, note);
+  }, { passive: false });
+
+  const endSketchPinch = (e) => {
+    if (!sketchPinchState) return;
+    e.stopPropagation();
+    if (e.touches.length === 0) {
+      sketchPinchState = null;
+      cardEl.classList.remove('drawing-active');
+      redrawVectorCanvas(canvas, note);
+      saveToLocalStorage();
+    }
+  };
+  canvas.addEventListener('touchend', endSketchPinch);
+  canvas.addEventListener('touchcancel', endSketchPinch);
   
   canvas.addEventListener('pointerdown', (e) => {
+    if (sketchPinchState) return;
     e.stopPropagation();
     canvas.setPointerCapture(e.pointerId);
     cardEl.classList.add('drawing-active');
@@ -1731,6 +1868,7 @@ function initVectorCanvas(note, cardEl) {
   });
   
   canvas.addEventListener('pointermove', (e) => {
+    if (sketchPinchState) return;
     const coords = getLocalSketchCoords(e);
 
     if (isPanningSketch) {
@@ -1831,6 +1969,7 @@ function initGlobalListeners() {
   });
   
   document.addEventListener('pointermove', (e) => {
+    if (isCanvasPinching) return;
     if (isPanning) {
       const dx = e.clientX - panStart.x;
       const dy = e.clientY - panStart.y;
