@@ -97,6 +97,7 @@ function flushToLocalStorage() {
       zoom: state.zoom,
       sidebarOpen: state.sidebarOpen
     }));
+    scheduleGoogleDriveAutoSync();
   } catch (err) {
     console.error('Failed to save state to localStorage (quota exceeded or blocked):', err);
   }
@@ -531,7 +532,10 @@ document.addEventListener('DOMContentLoaded', () => {
   loadFromLocalStorage();
   initViewToggle();
   initSidebar();
+  initGoogleDriveSync();
   initCanvasListeners();
+  initCanvasZoomControls();
+  initMinimap();
   initGlobalListeners();
   initKanbanStaticListeners();
   setupCanvasFilters();
@@ -716,6 +720,634 @@ function importWorkspaceJSON(e) {
   reader.readAsText(file);
 }
 
+// --- Google Drive Folder Sync (Strictly Scoped via drive.file to /SNotes folder) ---
+const GDRIVE_STORAGE_KEY = 'snotes_gdrive_config';
+const GDRIVE_FILE_NAME = 'snotes-workspace.json';
+const GDRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+let gdriveAutoSyncTimer = null;
+let gdriveSyncInProgress = false;
+
+function loadGDriveConfig() {
+  try {
+    const raw = localStorage.getItem(GDRIVE_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        folderName: parsed.folderName || 'SNotes',
+        clientId: parsed.clientId || '',
+        clientSecret: parsed.clientSecret || '',
+        refreshToken: parsed.refreshToken || '',
+        accessToken: parsed.accessToken || '',
+        tokenExpiry: parsed.tokenExpiry || 0,
+        folderId: parsed.folderId || '',
+        fileId: parsed.fileId || '',
+        autoSync: Boolean(parsed.autoSync),
+        lastSyncAt: parsed.lastSyncAt || ''
+      };
+    }
+  } catch (e) {
+    console.error('Failed to read Google Drive config:', e);
+  }
+  return {
+    folderName: 'SNotes',
+    clientId: '',
+    clientSecret: '',
+    refreshToken: '',
+    accessToken: '',
+    tokenExpiry: 0,
+    folderId: '',
+    fileId: '',
+    autoSync: false,
+    lastSyncAt: ''
+  };
+}
+
+function saveGDriveConfig(cfg) {
+  try {
+    localStorage.setItem(GDRIVE_STORAGE_KEY, JSON.stringify(cfg));
+  } catch (e) {
+    console.error('Failed to save Google Drive config:', e);
+  }
+  updateGDriveStatusUI();
+}
+
+function isGDriveConfigured(cfg = loadGDriveConfig()) {
+  return Boolean(cfg.accessToken || (cfg.refreshToken && cfg.clientId));
+}
+
+function updateGDriveStatusUI(stateOverride = null, messageOverride = null) {
+  const dot = document.getElementById('gdrive-status-dot');
+  const text = document.getElementById('gdrive-status-text');
+  const autoCheckbox = document.getElementById('gdrive-autosync-checkbox');
+  const cfg = loadGDriveConfig();
+
+  if (autoCheckbox) {
+    autoCheckbox.checked = Boolean(cfg.autoSync);
+  }
+  if (!dot || !text) return;
+
+  dot.className = 'gdrive-status-dot';
+  if (stateOverride === 'syncing') {
+    dot.classList.add('syncing');
+    text.textContent = messageOverride || `Syncing with /${cfg.folderName}...`;
+  } else if (stateOverride === 'error') {
+    dot.classList.add('error');
+    text.textContent = messageOverride || 'Sync error — check configuration';
+  } else if (isGDriveConfigured(cfg)) {
+    dot.classList.add('connected');
+    if (messageOverride) {
+      text.textContent = messageOverride;
+    } else if (cfg.lastSyncAt) {
+      const d = new Date(cfg.lastSyncAt);
+      const timeStr = isNaN(d.getTime()) ? cfg.lastSyncAt : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      text.textContent = `Folder: /${cfg.folderName} • Synced ${timeStr}`;
+    } else {
+      text.textContent = `Connected to /${cfg.folderName} (drive.file scope)`;
+    }
+  } else {
+    dot.classList.add('disconnected');
+    text.textContent = messageOverride || 'Not configured (scoped to /SNotes folder)';
+  }
+}
+
+async function getValidGDriveAccessToken(cfg) {
+  const now = Date.now();
+  if (cfg.accessToken && (!cfg.tokenExpiry || now < cfg.tokenExpiry - 60000)) {
+    return cfg.accessToken;
+  }
+  if (cfg.refreshToken && cfg.clientId) {
+    const body = new URLSearchParams({
+      client_id: cfg.clientId,
+      grant_type: 'refresh_token',
+      refresh_token: cfg.refreshToken
+    });
+    if (cfg.clientSecret) {
+      body.set('client_secret', cfg.clientSecret);
+    }
+    const resp = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body.toString()
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.access_token) {
+      throw new Error(data.error_description || data.error || 'Failed to refresh Google OAuth token');
+    }
+    cfg.accessToken = data.access_token;
+    cfg.tokenExpiry = Date.now() + ((data.expires_in || 3500) * 1000);
+    saveGDriveConfig(cfg);
+    return cfg.accessToken;
+  }
+  if (cfg.accessToken) {
+    return cfg.accessToken;
+  }
+  throw new Error('No Google Drive access token or refresh token configured.');
+}
+
+async function gdriveFetch(url, options = {}, cfg = loadGDriveConfig()) {
+  let token = await getValidGDriveAccessToken(cfg);
+  const doRequest = async (bearer) => {
+    const headers = Object.assign({}, options.headers || {}, {
+      Authorization: `Bearer ${bearer}`
+    });
+    return fetch(url, Object.assign({}, options, { headers }));
+  };
+
+  let resp = await doRequest(token);
+  if (resp.status === 401 && cfg.refreshToken && cfg.clientId) {
+    cfg.tokenExpiry = 0;
+    token = await getValidGDriveAccessToken(cfg);
+    resp = await doRequest(token);
+  }
+  return resp;
+}
+
+async function ensureGDriveDedicatedFolder(cfg) {
+  const folderName = (cfg.folderName || 'SNotes').trim() || 'SNotes';
+  if (cfg.folderId) {
+    const checkResp = await gdriveFetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(cfg.folderId)}?fields=id,name,trashed`,
+      { method: 'GET' },
+      cfg
+    );
+    if (checkResp.ok) {
+      const meta = await checkResp.json();
+      if (meta && meta.id && !meta.trashed) {
+        return meta.id;
+      }
+    }
+    cfg.folderId = '';
+  }
+
+  const escapedName = folderName.replace(/'/g, "\\'");
+  const q = `mimeType = 'application/vnd.google-apps.folder' and name = '${escapedName}' and trashed = false`;
+  const listResp = await gdriveFetch(
+    `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name)&spaces=drive`,
+    { method: 'GET' },
+    cfg
+  );
+  if (!listResp.ok) {
+    const errText = await listResp.text();
+    throw new Error(`Drive folder query failed (${listResp.status}): ${errText}`);
+  }
+  const listData = await listResp.json();
+  if (Array.isArray(listData.files) && listData.files.length > 0) {
+    cfg.folderId = listData.files[0].id;
+    saveGDriveConfig(cfg);
+    return cfg.folderId;
+  }
+
+  const createResp = await gdriveFetch(
+    'https://www.googleapis.com/drive/v3/files?fields=id',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: folderName,
+        mimeType: 'application/vnd.google-apps.folder'
+      })
+    },
+    cfg
+  );
+  if (!createResp.ok) {
+    const errText = await createResp.text();
+    throw new Error(`Failed to create /${folderName} folder (${createResp.status}): ${errText}`);
+  }
+  const created = await createResp.json();
+  cfg.folderId = created.id;
+  saveGDriveConfig(cfg);
+  return cfg.folderId;
+}
+
+async function findGDriveWorkspaceFileId(cfg, folderId) {
+  if (cfg.fileId) {
+    const checkResp = await gdriveFetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(cfg.fileId)}?fields=id,trashed,parents`,
+      { method: 'GET' },
+      cfg
+    );
+    if (checkResp.ok) {
+      const meta = await checkResp.json();
+      if (meta && meta.id && !meta.trashed) {
+        return meta.id;
+      }
+    }
+    cfg.fileId = '';
+  }
+
+  const q = `'${folderId}' in parents and name = '${GDRIVE_FILE_NAME}' and trashed = false`;
+  const listResp = await gdriveFetch(
+    `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name,modifiedTime)&spaces=drive`,
+    { method: 'GET' },
+    cfg
+  );
+  if (!listResp.ok) {
+    throw new Error(`Failed to look up ${GDRIVE_FILE_NAME} (${listResp.status})`);
+  }
+  const listData = await listResp.json();
+  if (Array.isArray(listData.files) && listData.files.length > 0) {
+    cfg.fileId = listData.files[0].id;
+    saveGDriveConfig(cfg);
+    return cfg.fileId;
+  }
+  return null;
+}
+
+async function gdrivePushWorkspace(silent = false) {
+  const cfg = loadGDriveConfig();
+  if (!isGDriveConfigured(cfg)) {
+    if (!silent) {
+      openGDriveModal();
+    }
+    return;
+  }
+  if (gdriveSyncInProgress) return;
+  gdriveSyncInProgress = true;
+  updateGDriveStatusUI('syncing', `Uploading to /${cfg.folderName}...`);
+
+  try {
+    const folderId = await ensureGDriveDedicatedFolder(cfg);
+    const existingFileId = await findGDriveWorkspaceFileId(cfg, folderId);
+
+    const payload = JSON.stringify({
+      version: 2,
+      updatedAt: new Date().toISOString(),
+      flows: state.flows,
+      activeFlowId: state.activeFlowId
+    }, null, 2);
+
+    if (existingFileId) {
+      const updateResp = await gdriveFetch(
+        `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(existingFileId)}?uploadType=media&fields=id`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+          body: payload
+        },
+        cfg
+      );
+      if (!updateResp.ok) {
+        const errText = await updateResp.text();
+        throw new Error(`Upload failed (${updateResp.status}): ${errText}`);
+      }
+    } else {
+      const boundary = 'snotes_multipart_' + Date.now();
+      const metadata = {
+        name: GDRIVE_FILE_NAME,
+        mimeType: 'application/json',
+        parents: [folderId]
+      };
+      const multipartBody =
+        `--${boundary}\r\n` +
+        `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+        `${JSON.stringify(metadata)}\r\n` +
+        `--${boundary}\r\n` +
+        `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+        `${payload}\r\n` +
+        `--${boundary}--`;
+
+      const createResp = await gdriveFetch(
+        'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
+          body: multipartBody
+        },
+        cfg
+      );
+      if (!createResp.ok) {
+        const errText = await createResp.text();
+        throw new Error(`File creation failed (${createResp.status}): ${errText}`);
+      }
+      const created = await createResp.json();
+      cfg.fileId = created.id;
+    }
+
+    cfg.lastSyncAt = new Date().toISOString();
+    saveGDriveConfig(cfg);
+    updateGDriveStatusUI('connected');
+  } catch (err) {
+    console.error('Google Drive push failed:', err);
+    updateGDriveStatusUI('error', `Push failed: ${err.message}`);
+    if (!silent) {
+      alert(`Google Drive Push failed:\n${err.message}`);
+    }
+  } finally {
+    gdriveSyncInProgress = false;
+  }
+}
+
+async function gdrivePullWorkspace() {
+  const cfg = loadGDriveConfig();
+  if (!isGDriveConfigured(cfg)) {
+    openGDriveModal();
+    return;
+  }
+  if (gdriveSyncInProgress) return;
+  gdriveSyncInProgress = true;
+  updateGDriveStatusUI('syncing', `Downloading from /${cfg.folderName}...`);
+
+  try {
+    const folderId = await ensureGDriveDedicatedFolder(cfg);
+    const fileId = await findGDriveWorkspaceFileId(cfg, folderId);
+    if (!fileId) {
+      updateGDriveStatusUI('connected', `No ${GDRIVE_FILE_NAME} in /${cfg.folderName} yet`);
+      alert(`No cloud workspace file (${GDRIVE_FILE_NAME}) found inside your /${cfg.folderName} Google Drive folder yet. Click "Push" first to upload your notes.`);
+      return;
+    }
+
+    const downloadResp = await gdriveFetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
+      { method: 'GET' },
+      cfg
+    );
+    if (!downloadResp.ok) {
+      const errText = await downloadResp.text();
+      throw new Error(`Download failed (${downloadResp.status}): ${errText}`);
+    }
+
+    const parsed = await downloadResp.json();
+    const remoteFlows = Array.isArray(parsed) ? parsed : parsed.flows;
+    if (!Array.isArray(remoteFlows) || remoteFlows.length === 0) {
+      throw new Error('Cloud file does not contain valid flows.');
+    }
+
+    state.flows = remoteFlows;
+    state.activeFlowId = parsed.activeFlowId && state.flows.some(f => f.id === parsed.activeFlowId)
+      ? parsed.activeFlowId
+      : state.flows[0].id;
+    selectedNoteIds.clear();
+    populateFlowSelector();
+    renderSidebarFlows();
+    flushToLocalStorage();
+
+    if (state.currentView === 'canvas') renderCanvas();
+    else renderKanban();
+
+    cfg.lastSyncAt = new Date().toISOString();
+    saveGDriveConfig(cfg);
+    updateGDriveStatusUI('connected');
+  } catch (err) {
+    console.error('Google Drive pull failed:', err);
+    updateGDriveStatusUI('error', `Pull failed: ${err.message}`);
+    alert(`Google Drive Pull failed:\n${err.message}`);
+  } finally {
+    gdriveSyncInProgress = false;
+  }
+}
+
+async function gdriveDeleteRemoteFile() {
+  const cfg = loadGDriveConfig();
+  if (!isGDriveConfigured(cfg)) return;
+  if (!confirm(`Delete ${GDRIVE_FILE_NAME} inside your Google Drive /${cfg.folderName} folder? (Your local notes will not be deleted.)`)) {
+    return;
+  }
+  try {
+    const folderId = await ensureGDriveDedicatedFolder(cfg);
+    const fileId = await findGDriveWorkspaceFileId(cfg, folderId);
+    if (!fileId) {
+      alert(`No ${GDRIVE_FILE_NAME} file found in /${cfg.folderName}.`);
+      return;
+    }
+    const delResp = await gdriveFetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`,
+      { method: 'DELETE' },
+      cfg
+    );
+    if (!delResp.ok && delResp.status !== 404) {
+      throw new Error(`Delete failed (${delResp.status})`);
+    }
+    cfg.fileId = '';
+    saveGDriveConfig(cfg);
+    const feedback = document.getElementById('gdrive-modal-feedback');
+    if (feedback) {
+      feedback.style.color = 'var(--color-success)';
+      feedback.textContent = `Deleted ${GDRIVE_FILE_NAME} from /${cfg.folderName}.`;
+    }
+  } catch (err) {
+    alert(`Failed to delete cloud file: ${err.message}`);
+  }
+}
+
+function scheduleGoogleDriveAutoSync() {
+  const cfg = loadGDriveConfig();
+  if (!cfg.autoSync || !isGDriveConfigured(cfg)) return;
+  if (gdriveAutoSyncTimer) clearTimeout(gdriveAutoSyncTimer);
+  gdriveAutoSyncTimer = setTimeout(() => {
+    gdrivePushWorkspace(true);
+  }, 4000);
+}
+
+function openGDriveModal() {
+  const modal = document.getElementById('gdrive-modal');
+  if (!modal) return;
+  const cfg = loadGDriveConfig();
+  document.getElementById('gdrive-folder-name').value = cfg.folderName || 'SNotes';
+  document.getElementById('gdrive-client-id').value = cfg.clientId || '';
+  document.getElementById('gdrive-client-secret').value = cfg.clientSecret || '';
+  document.getElementById('gdrive-refresh-token').value = cfg.refreshToken || '';
+  document.getElementById('gdrive-access-token').value = cfg.accessToken || '';
+  const feedback = document.getElementById('gdrive-modal-feedback');
+  if (feedback) feedback.textContent = '';
+  modal.classList.remove('hidden');
+}
+
+function initGoogleDriveSync() {
+  updateGDriveStatusUI();
+
+  const pushBtn = document.getElementById('gdrive-push-btn');
+  const pullBtn = document.getElementById('gdrive-pull-btn');
+  const configBtn = document.getElementById('gdrive-config-btn');
+  const autoCheckbox = document.getElementById('gdrive-autosync-checkbox');
+
+  if (pushBtn) pushBtn.addEventListener('click', () => gdrivePushWorkspace(false));
+  if (pullBtn) pullBtn.addEventListener('click', gdrivePullWorkspace);
+  if (configBtn) configBtn.addEventListener('click', openGDriveModal);
+  if (autoCheckbox) {
+    autoCheckbox.addEventListener('change', () => {
+      const cfg = loadGDriveConfig();
+      cfg.autoSync = autoCheckbox.checked;
+      saveGDriveConfig(cfg);
+      if (cfg.autoSync && isGDriveConfigured(cfg)) {
+        gdrivePushWorkspace(true);
+      }
+    });
+  }
+
+  const modal = document.getElementById('gdrive-modal');
+  const cancelBtn = document.getElementById('gdrive-modal-cancel-btn');
+  const saveBtn = document.getElementById('gdrive-modal-save-btn');
+  const disconnectBtn = document.getElementById('gdrive-disconnect-btn');
+  const deleteRemoteBtn = document.getElementById('gdrive-delete-remote-btn');
+  const authBtn = document.getElementById('gdrive-authorize-btn');
+  const codeRow = document.getElementById('gdrive-code-exchange-row');
+  const exchangeBtn = document.getElementById('gdrive-exchange-code-btn');
+  const feedback = document.getElementById('gdrive-modal-feedback');
+
+  if (cancelBtn && modal) {
+    cancelBtn.addEventListener('click', () => modal.classList.add('hidden'));
+  }
+
+  if (authBtn) {
+    authBtn.addEventListener('click', () => {
+      const clientId = document.getElementById('gdrive-client-id').value.trim();
+      if (!clientId) {
+        if (feedback) {
+          feedback.style.color = 'var(--color-danger)';
+          feedback.textContent = 'Please enter your Google OAuth 2.0 Client ID first.';
+        }
+        return;
+      }
+      const redirectUri = 'http://localhost';
+      const authUrl =
+        `https://accounts.google.com/o/oauth2/v2/auth?` +
+        `client_id=${encodeURIComponent(clientId)}` +
+        `&redirect_uri=${encodeURIComponent(redirectUri)}` +
+        `&response_type=code` +
+        `&scope=${encodeURIComponent(GDRIVE_SCOPE)}` +
+        `&access_type=offline` +
+        `&prompt=consent`;
+
+      window.open(authUrl, '_blank', 'noopener,noreferrer');
+      if (codeRow) codeRow.classList.remove('hidden');
+      if (feedback) {
+        feedback.style.color = 'var(--color-primary)';
+        feedback.textContent = 'After approving in your browser, copy the "code=..." value from the redirected URL (http://localhost/?code=...) and paste it above.';
+      }
+    });
+  }
+
+  if (exchangeBtn) {
+    exchangeBtn.addEventListener('click', async () => {
+      const clientId = document.getElementById('gdrive-client-id').value.trim();
+      const clientSecret = document.getElementById('gdrive-client-secret').value.trim();
+      let rawCode = document.getElementById('gdrive-auth-code').value.trim();
+      if (!clientId || !rawCode) {
+        if (feedback) {
+          feedback.style.color = 'var(--color-danger)';
+          feedback.textContent = 'Client ID and authorization code are required.';
+        }
+        return;
+      }
+      // Allow pasting full redirected URL or raw code
+      if (rawCode.includes('code=')) {
+        try {
+          const urlObj = new URL(rawCode.startsWith('http') ? rawCode : `http://localhost/?${rawCode}`);
+          rawCode = urlObj.searchParams.get('code') || rawCode;
+        } catch (_) {}
+      }
+
+      try {
+        if (feedback) {
+          feedback.style.color = 'var(--text-secondary)';
+          feedback.textContent = 'Exchanging authorization code for tokens...';
+        }
+        const body = new URLSearchParams({
+          code: rawCode,
+          client_id: clientId,
+          redirect_uri: 'http://localhost',
+          grant_type: 'authorization_code'
+        });
+        if (clientSecret) body.set('client_secret', clientSecret);
+
+        const resp = await fetch('https://oauth2.googleapis.com/token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: body.toString()
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.access_token) {
+          throw new Error(data.error_description || data.error || 'Token exchange failed');
+        }
+        document.getElementById('gdrive-access-token').value = data.access_token;
+        if (data.refresh_token) {
+          document.getElementById('gdrive-refresh-token').value = data.refresh_token;
+        }
+        const cfg = loadGDriveConfig();
+        cfg.clientId = clientId;
+        cfg.clientSecret = clientSecret;
+        cfg.accessToken = data.access_token;
+        if (data.refresh_token) cfg.refreshToken = data.refresh_token;
+        cfg.tokenExpiry = Date.now() + ((data.expires_in || 3500) * 1000);
+        saveGDriveConfig(cfg);
+        if (feedback) {
+          feedback.style.color = 'var(--color-success)';
+          feedback.textContent = 'Authorized! Click "Save & Test" to verify your /SNotes folder.';
+        }
+      } catch (err) {
+        if (feedback) {
+          feedback.style.color = 'var(--color-danger)';
+          feedback.textContent = `Exchange error: ${err.message}`;
+        }
+      }
+    });
+  }
+
+  if (saveBtn) {
+    saveBtn.addEventListener('click', async () => {
+      const cfg = loadGDriveConfig();
+      const newFolderName = document.getElementById('gdrive-folder-name').value.trim() || 'SNotes';
+      if (newFolderName !== cfg.folderName) {
+        cfg.folderId = '';
+        cfg.fileId = '';
+      }
+      cfg.folderName = newFolderName;
+      cfg.clientId = document.getElementById('gdrive-client-id').value.trim();
+      cfg.clientSecret = document.getElementById('gdrive-client-secret').value.trim();
+      cfg.refreshToken = document.getElementById('gdrive-refresh-token').value.trim();
+      cfg.accessToken = document.getElementById('gdrive-access-token').value.trim();
+      saveGDriveConfig(cfg);
+
+      if (!isGDriveConfigured(cfg)) {
+        if (feedback) {
+          feedback.style.color = 'var(--color-danger)';
+          feedback.textContent = 'Provide an Access Token or (Client ID + Refresh Token) to connect.';
+        }
+        return;
+      }
+
+      try {
+        if (feedback) {
+          feedback.style.color = 'var(--text-secondary)';
+          feedback.textContent = `Verifying dedicated /${cfg.folderName} folder in Google Drive...`;
+        }
+        await ensureGDriveDedicatedFolder(cfg);
+        updateGDriveStatusUI('connected');
+        if (feedback) {
+          feedback.style.color = 'var(--color-success)';
+          feedback.textContent = `Connected! Folder "/${cfg.folderName}" is ready in Google Drive.`;
+        }
+        setTimeout(() => modal.classList.add('hidden'), 900);
+      } catch (err) {
+        updateGDriveStatusUI('error', err.message);
+        if (feedback) {
+          feedback.style.color = 'var(--color-danger)';
+          feedback.textContent = `Connection test failed: ${err.message}`;
+        }
+      }
+    });
+  }
+
+  if (disconnectBtn) {
+    disconnectBtn.addEventListener('click', () => {
+      localStorage.removeItem(GDRIVE_STORAGE_KEY);
+      document.getElementById('gdrive-client-id').value = '';
+      document.getElementById('gdrive-client-secret').value = '';
+      document.getElementById('gdrive-refresh-token').value = '';
+      document.getElementById('gdrive-access-token').value = '';
+      updateGDriveStatusUI();
+      if (feedback) {
+        feedback.style.color = 'var(--text-secondary)';
+        feedback.textContent = 'Disconnected from Google Drive.';
+      }
+    });
+  }
+
+  if (deleteRemoteBtn) {
+    deleteRemoteBtn.addEventListener('click', gdriveDeleteRemoteFile);
+  }
+}
+
 function updateSidebarUI() {
   if (state.sidebarOpen) {
     flowsSidebar.classList.remove('collapsed');
@@ -806,6 +1438,283 @@ function renderSidebarFlows() {
 function updateCanvasTransform() {
   canvasContent.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
   canvasGrid.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
+  const resetBtn = document.getElementById('canvas-zoom-reset-btn');
+  if (resetBtn) {
+    resetBtn.textContent = `${Math.round(state.zoom * 100)}%`;
+  }
+  renderMinimap();
+}
+
+function zoomCanvasAroundCenter(targetZoom) {
+  const rect = canvasContainer.getBoundingClientRect();
+  const centerX = (rect.width || window.innerWidth) / 2;
+  const centerY = (rect.height || window.innerHeight) / 2;
+  const worldX = (centerX - state.panX) / state.zoom;
+  const worldY = (centerY - state.panY) / state.zoom;
+
+  const newZoom = Math.min(Math.max(targetZoom, 0.15), 3.0);
+  state.zoom = newZoom;
+  state.panX = centerX - worldX * newZoom;
+  state.panY = centerY - worldY * newZoom;
+  updateCanvasTransform();
+  saveToLocalStorage();
+}
+
+function fitCanvasToVisibleNotes() {
+  const flow = getActiveFlow();
+  const visibleIds = window.visibleNoteIdsOnCanvas || new Set(flow.notes.map(n => n.id));
+  const visibleNotes = flow.notes.filter(n => visibleIds.has(n.id));
+  const rect = canvasContainer.getBoundingClientRect();
+  const cw = rect.width || window.innerWidth;
+  const ch = rect.height || window.innerHeight;
+
+  if (visibleNotes.length === 0) {
+    state.zoom = 1.0;
+    state.panX = cw / 2 - 450;
+    state.panY = ch / 2 - 250;
+    updateCanvasTransform();
+    saveToLocalStorage();
+    return;
+  }
+
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  visibleNotes.forEach(n => {
+    minX = Math.min(minX, n.x);
+    minY = Math.min(minY, n.y);
+    maxX = Math.max(maxX, n.x + 300);
+    maxY = Math.max(maxY, n.y + 340);
+  });
+
+  const pad = 80;
+  const boxW = Math.max(maxX - minX + pad * 2, 400);
+  const boxH = Math.max(maxY - minY + pad * 2, 400);
+  const fitZoom = Math.min(Math.max(Math.min(cw / boxW, ch / boxH), 0.2), 1.25);
+
+  const worldCenterX = (minX + maxX) / 2;
+  const worldCenterY = (minY + maxY) / 2;
+
+  state.zoom = fitZoom;
+  state.panX = cw / 2 - worldCenterX * fitZoom;
+  state.panY = ch / 2 - worldCenterY * fitZoom;
+  updateCanvasTransform();
+  saveToLocalStorage();
+}
+
+function initCanvasZoomControls() {
+  const zoomInBtn = document.getElementById('canvas-zoom-in-btn');
+  const zoomOutBtn = document.getElementById('canvas-zoom-out-btn');
+  const zoomResetBtn = document.getElementById('canvas-zoom-reset-btn');
+  const zoomFitBtn = document.getElementById('canvas-zoom-fit-btn');
+
+  if (zoomInBtn) {
+    zoomInBtn.addEventListener('click', () => zoomCanvasAroundCenter(state.zoom * 1.2));
+  }
+  if (zoomOutBtn) {
+    zoomOutBtn.addEventListener('click', () => zoomCanvasAroundCenter(state.zoom / 1.2));
+  }
+  if (zoomResetBtn) {
+    zoomResetBtn.addEventListener('click', () => zoomCanvasAroundCenter(1.0));
+  }
+  if (zoomFitBtn) {
+    zoomFitBtn.addEventListener('click', fitCanvasToVisibleNotes);
+  }
+}
+
+// --- Interactive Canvas Minimap (Bottom-Right) ---
+let minimapState = {
+  minX: 0,
+  minY: 0,
+  scale: 0.05,
+  offsetX: 0,
+  offsetY: 0,
+  isDragging: false
+};
+
+function computeMinimapBounds() {
+  const flow = getActiveFlow();
+  const visibleIds = window.visibleNoteIdsOnCanvas || new Set((flow && flow.notes ? flow.notes : []).map(n => n.id));
+  const visibleNotes = (flow && flow.notes ? flow.notes : []).filter(n => visibleIds.has(n.id));
+
+  const rect = canvasContainer.getBoundingClientRect();
+  const cw = rect.width || window.innerWidth;
+  const ch = rect.height || window.innerHeight;
+
+  const viewLeft = -state.panX / state.zoom;
+  const viewTop = -state.panY / state.zoom;
+  const viewRight = viewLeft + cw / state.zoom;
+  const viewBottom = viewTop + ch / state.zoom;
+
+  let minX = viewLeft;
+  let minY = viewTop;
+  let maxX = viewRight;
+  let maxY = viewBottom;
+
+  visibleNotes.forEach(n => {
+    minX = Math.min(minX, n.x);
+    minY = Math.min(minY, n.y);
+    maxX = Math.max(maxX, n.x + 300);
+    maxY = Math.max(maxY, n.y + 340);
+  });
+
+  const pad = 350;
+  minX -= pad;
+  minY -= pad;
+  maxX += pad;
+  maxY += pad;
+
+  return {
+    minX,
+    minY,
+    maxX,
+    maxY,
+    viewLeft,
+    viewTop,
+    viewWidth: cw / state.zoom,
+    viewHeight: ch / state.zoom,
+    visibleNotes,
+    visibleIds
+  };
+}
+
+function renderMinimap() {
+  const minimapCanvas = document.getElementById('canvas-minimap');
+  if (!minimapCanvas || state.currentView !== 'canvas') return;
+
+  const dpr = window.devicePixelRatio || 1;
+  const cssW = 200;
+  const cssH = 130;
+  if (minimapCanvas.width !== Math.round(cssW * dpr) || minimapCanvas.height !== Math.round(cssH * dpr)) {
+    minimapCanvas.width = Math.round(cssW * dpr);
+    minimapCanvas.height = Math.round(cssH * dpr);
+  }
+
+  const ctx = minimapCanvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+
+  const bounds = computeMinimapBounds();
+  const worldW = Math.max(bounds.maxX - bounds.minX, 100);
+  const worldH = Math.max(bounds.maxY - bounds.minY, 100);
+
+  const scale = Math.min(cssW / worldW, cssH / worldH);
+  const offsetX = (cssW - worldW * scale) / 2;
+  const offsetY = (cssH - worldH * scale) / 2;
+
+  minimapState.minX = bounds.minX;
+  minimapState.minY = bounds.minY;
+  minimapState.scale = scale;
+  minimapState.offsetX = offsetX;
+  minimapState.offsetY = offsetY;
+
+  const toMapX = (wx) => offsetX + (wx - bounds.minX) * scale;
+  const toMapY = (wy) => offsetY + (wy - bounds.minY) * scale;
+
+  // Draw connection lines on minimap
+  const flow = getActiveFlow();
+  if (flow && Array.isArray(flow.connections)) {
+    ctx.strokeStyle = 'rgba(88, 166, 255, 0.45)';
+    ctx.lineWidth = 1;
+    flow.connections.forEach(conn => {
+      if (!bounds.visibleIds.has(conn.from) || !bounds.visibleIds.has(conn.to)) return;
+      const nFrom = bounds.visibleNotes.find(n => n.id === conn.from);
+      const nTo = bounds.visibleNotes.find(n => n.id === conn.to);
+      if (nFrom && nTo) {
+        ctx.beginPath();
+        ctx.moveTo(toMapX(nFrom.x + 300), toMapY(nFrom.y + 170));
+        ctx.lineTo(toMapX(nTo.x), toMapY(nTo.y + 170));
+        ctx.stroke();
+      }
+    });
+  }
+
+  // Draw visible notes on minimap
+  bounds.visibleNotes.forEach(note => {
+    const nx = toMapX(note.x);
+    const ny = toMapY(note.y);
+    const nw = Math.max(300 * scale, 4);
+    const nh = Math.max(340 * scale, 4);
+
+    ctx.fillStyle = note.bgColor || 'hsla(210, 70%, 25%, 0.6)';
+    ctx.fillRect(nx, ny, nw, nh);
+
+    ctx.strokeStyle = (note.bgColor || 'hsla(210, 70%, 25%, 0.6)').replace('0.6', '0.95');
+    ctx.lineWidth = 1;
+    ctx.strokeRect(nx, ny, nw, nh);
+  });
+
+  // Draw visible viewport rectangle on minimap
+  const vx = toMapX(bounds.viewLeft);
+  const vy = toMapY(bounds.viewTop);
+  const vw = Math.max(bounds.viewWidth * scale, 6);
+  const vh = Math.max(bounds.viewHeight * scale, 6);
+
+  ctx.fillStyle = 'rgba(88, 166, 255, 0.14)';
+  ctx.fillRect(vx, vy, vw, vh);
+  ctx.strokeStyle = '#58a6ff';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(vx, vy, vw, vh);
+}
+
+function initMinimap() {
+  const minimapCanvas = document.getElementById('canvas-minimap');
+  const toggleBtn = document.getElementById('minimap-toggle-btn');
+  const minimapBody = document.getElementById('minimap-body');
+
+  if (toggleBtn && minimapBody) {
+    toggleBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const collapsed = minimapBody.classList.toggle('collapsed');
+      toggleBtn.textContent = collapsed ? '+' : '−';
+      if (!collapsed) renderMinimap();
+    });
+  }
+
+  if (!minimapCanvas) return;
+
+  const panViewportFromMinimapEvent = (e) => {
+    const rect = minimapCanvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+
+    const worldX = minimapState.minX + (mx - minimapState.offsetX) / (minimapState.scale || 0.05);
+    const worldY = minimapState.minY + (my - minimapState.offsetY) / (minimapState.scale || 0.05);
+
+    const cRect = canvasContainer.getBoundingClientRect();
+    const cw = cRect.width || window.innerWidth;
+    const ch = cRect.height || window.innerHeight;
+
+    state.panX = cw / 2 - worldX * state.zoom;
+    state.panY = ch / 2 - worldY * state.zoom;
+    updateCanvasTransform();
+  };
+
+  minimapCanvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    minimapState.isDragging = true;
+    minimapCanvas.setPointerCapture(e.pointerId);
+    panViewportFromMinimapEvent(e);
+  });
+
+  minimapCanvas.addEventListener('pointermove', (e) => {
+    if (!minimapState.isDragging) return;
+    e.preventDefault();
+    e.stopPropagation();
+    panViewportFromMinimapEvent(e);
+  });
+
+  const stopMinimapDrag = (e) => {
+    if (!minimapState.isDragging) return;
+    e.stopPropagation();
+    minimapState.isDragging = false;
+    if (minimapCanvas.hasPointerCapture && minimapCanvas.hasPointerCapture(e.pointerId)) {
+      minimapCanvas.releasePointerCapture(e.pointerId);
+    }
+    saveToLocalStorage();
+  };
+
+  minimapCanvas.addEventListener('pointerup', stopMinimapDrag);
+  minimapCanvas.addEventListener('pointercancel', stopMinimapDrag);
 }
 
 function initCanvasListeners() {
@@ -1338,6 +2247,7 @@ function renderCanvas() {
   
   renderConnections();
   updateCanvasFiltersUI(computed);
+  renderMinimap();
 }
 
 function createNoteDOMNode(note, computed) {
@@ -1994,6 +2904,7 @@ function initGlobalListeners() {
         cardEl.style.top = `${dragNode.y}px`;
       }
       renderConnections();
+      renderMinimap();
     }
     
     if (activePortSrc && currentDraftConnection) {

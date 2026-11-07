@@ -120,6 +120,41 @@
           <input type="file" id="import-file-input" accept=".json,application/json" class="hidden">
         </div>
       </div>
+
+      <div class="sidebar-divider"></div>
+
+      <div class="sidebar-backup-section gdrive-sync-section">
+        <div class="gdrive-header-row">
+          <span class="sidebar-subtitle">Google Drive Sync</span>
+          <span id="gdrive-status-dot" class="gdrive-status-dot disconnected" title="Disconnected"></span>
+        </div>
+        <div id="gdrive-status-text" class="gdrive-status-text">Not configured (scoped to /SNotes folder)</div>
+        <div class="sidebar-backup-actions">
+          <button id="gdrive-push-btn" class="btn btn-sm" title="Upload workspace to Google Drive /SNotes folder">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="17 8 12 3 7 8"/>
+              <line x1="12" y1="3" x2="12" y2="15"/>
+            </svg>
+            Push
+          </button>
+          <button id="gdrive-pull-btn" class="btn btn-sm" title="Download workspace from Google Drive /SNotes folder">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="7 10 12 15 17 10"/>
+              <line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+            Pull
+          </button>
+        </div>
+        <div class="gdrive-footer-row">
+          <label class="gdrive-autosync-label" title="Automatically push changes to Google Drive">
+            <input type="checkbox" id="gdrive-autosync-checkbox">
+            <span>Auto-sync</span>
+          </label>
+          <button id="gdrive-config-btn" class="btn btn-sm">Configure Drive</button>
+        </div>
+      </div>
     </aside>
     
     <!-- Workspace area containing Canvas and Kanban Views -->
@@ -159,19 +194,36 @@
           </div>
         </div>
         
-        <!-- Canvas navigation HUD hint -->
-        <div class="canvas-hud">
-          <div class="hud-item">
-            <svg viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
-            <span>Drag empty space to PAN</span>
+        <!-- Bottom-Left Manual Zoom Controls -->
+        <div id="canvas-zoom-controls" class="canvas-zoom-controls">
+          <button id="canvas-zoom-out-btn" class="zoom-ctrl-btn" title="Zoom Out">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+              <line x1="5" y1="12" x2="19" y2="12"></line>
+            </svg>
+          </button>
+          <button id="canvas-zoom-reset-btn" class="zoom-level-btn" title="Click to reset zoom to 100%">100%</button>
+          <button id="canvas-zoom-in-btn" class="zoom-ctrl-btn" title="Zoom In">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+              <line x1="12" y1="5" x2="12" y2="19"></line>
+              <line x1="5" y1="12" x2="19" y2="12"></line>
+            </svg>
+          </button>
+          <div class="zoom-ctrl-divider"></div>
+          <button id="canvas-zoom-fit-btn" class="zoom-ctrl-btn" title="Fit all visible notes on screen">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"></path>
+            </svg>
+          </button>
+        </div>
+
+        <!-- Bottom-Right Interactive Canvas Minimap -->
+        <div id="canvas-minimap-panel" class="canvas-minimap-panel">
+          <div class="minimap-header">
+            <span class="minimap-title">Canvas Map</span>
+            <button id="minimap-toggle-btn" class="tool-btn minimap-toggle-btn" title="Minimize / Expand Map">−</button>
           </div>
-          <div class="hud-item">
-            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 8v8M8 12h8"/></svg>
-            <span>Scroll Wheel to ZOOM</span>
-          </div>
-          <div class="hud-item">
-            <svg viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></svg>
-            <span>Port to Port to CONNECT</span>
+          <div id="minimap-body" class="minimap-body">
+            <canvas id="canvas-minimap" width="200" height="130"></canvas>
           </div>
         </div>
       </section>
@@ -311,6 +363,65 @@
       <div class="modal-footer">
         <button id="modal-cancel-btn" class="btn">Cancel</button>
         <button id="modal-submit-btn" class="btn btn-primary">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Google Drive Sync Configuration Modal -->
+  <div id="gdrive-modal" class="modal-overlay hidden">
+    <div class="modal-content glass gdrive-modal-content">
+      <h3>Google Drive Folder Sync</h3>
+      <p class="gdrive-scope-note">
+        Uses least-privilege scope <code>https://www.googleapis.com/auth/drive.file</code> — SNotes can <strong>only</strong> create, read, update, and delete files inside its own dedicated <strong>SNotes</strong> folder and has zero access to any other files in your Google Drive.
+      </p>
+
+      <div class="form-group">
+        <label for="gdrive-folder-name">Dedicated Google Drive Folder Name</label>
+        <input type="text" id="gdrive-folder-name" value="SNotes" placeholder="SNotes">
+      </div>
+
+      <div class="form-group">
+        <label for="gdrive-client-id">OAuth 2.0 Client ID (Desktop / Web App)</label>
+        <input type="text" id="gdrive-client-id" placeholder="e.g. 123456789-abc.apps.googleusercontent.com">
+      </div>
+
+      <div class="form-group">
+        <label for="gdrive-client-secret">OAuth 2.0 Client Secret (Optional — for automatic token refresh)</label>
+        <input type="password" id="gdrive-client-secret" placeholder="GOCSPX-...">
+      </div>
+
+      <div class="gdrive-auth-step-box">
+        <div class="gdrive-auth-step-row">
+          <button id="gdrive-authorize-btn" class="btn btn-sm btn-primary" type="button">1. Authorize in Browser (drive.file scope)</button>
+          <span class="gdrive-step-hint">Or paste a Refresh / Access Token below</span>
+        </div>
+        <div id="gdrive-code-exchange-row" class="gdrive-code-exchange-row hidden">
+          <input type="text" id="gdrive-auth-code" placeholder="2. Paste authorization code from browser...">
+          <button id="gdrive-exchange-code-btn" class="btn btn-sm btn-primary" type="button">Exchange Code</button>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label for="gdrive-refresh-token">Refresh Token (Permanent sync across restarts)</label>
+        <input type="password" id="gdrive-refresh-token" placeholder="1//0g...">
+      </div>
+
+      <div class="form-group">
+        <label for="gdrive-access-token">Access Token (Or paste temporary token directly)</label>
+        <input type="password" id="gdrive-access-token" placeholder="ya29.a0...">
+      </div>
+
+      <div id="gdrive-modal-feedback" class="gdrive-modal-feedback"></div>
+
+      <div class="modal-footer gdrive-modal-footer">
+        <div class="gdrive-modal-left-actions">
+          <button id="gdrive-delete-remote-btn" class="btn btn-sm btn-danger" type="button" title="Delete snotes-workspace.json from the SNotes folder in Google Drive">Delete Cloud File</button>
+          <button id="gdrive-disconnect-btn" class="btn btn-sm" type="button">Disconnect</button>
+        </div>
+        <div class="gdrive-modal-right-actions">
+          <button id="gdrive-modal-cancel-btn" class="btn" type="button">Close</button>
+          <button id="gdrive-modal-save-btn" class="btn btn-primary" type="button">Save & Test</button>
+        </div>
       </div>
     </div>
   </div>
