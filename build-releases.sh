@@ -136,6 +136,7 @@ docker run --rm \
       npx cap sync android
     fi
 
+    sed -i "s/versionCode 1/versionCode 2/g; s/versionName \"1.0\"/versionName \"1.1.0\"/g" android/app/build.gradle || true
     sed -i "s/gradle-8.2.1-all.zip/gradle-8.2.1-bin.zip/g; s/networkTimeout=10000/networkTimeout=120000/g" android/gradle/wrapper/gradle-wrapper.properties || true
 
     # Copy custom app icons from src-tauri/icons/android into the Capacitor Android res folder
