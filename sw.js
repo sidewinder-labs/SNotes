@@ -14,5 +14,13 @@ self.addEventListener('activate', (event) => {
       return Promise.all(cacheNames.map((cache) => caches.delete(cache)));
     }).then(() => self.registration.unregister())
       .then(() => self.clients.claim())
+      .then(() => self.clients.matchAll({ type: 'window' }))
+      .then((clients) => {
+        clients.forEach((client) => {
+          if ('navigate' in client) {
+            client.navigate(client.url);
+          }
+        });
+      })
   );
 });

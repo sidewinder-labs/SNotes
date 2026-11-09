@@ -136,6 +136,56 @@ docker run --rm \
       npx cap sync android
     fi
 
+    cat << '\''EOF'\'' > android/app/src/main/java/com/flownotes/app/MainActivity.java
+package com.flownotes.app;
+
+import android.os.Bundle;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import com.getcapacitor.BridgeActivity;
+import java.io.File;
+
+public class MainActivity extends BridgeActivity {
+    private static void deleteDir(File dir) {
+        if (dir == null || !dir.exists()) return;
+        File[] children = dir.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                if (child.isDirectory()) deleteDir(child);
+                else child.delete();
+            }
+        }
+        dir.delete();
+    }
+
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        try {
+            File dataDir = getApplicationInfo().dataDir != null
+                ? new File(getApplicationInfo().dataDir)
+                : getFilesDir().getParentFile();
+            if (dataDir != null) {
+                File webviewDir = new File(dataDir, "app_webview");
+                String[] staleDirs = new String[] {
+                    "Service Worker", "CacheStorage", "Cache", "Code Cache", "GPUCache",
+                    "Default/Service Worker", "Default/CacheStorage", "Default/Cache", "Default/Code Cache", "Default/GPUCache"
+                };
+                for (String rel : staleDirs) deleteDir(new File(webviewDir, rel));
+            }
+            deleteDir(getCacheDir());
+        } catch (Exception ignored) {}
+        super.onCreate(savedInstanceState);
+        try {
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                WebView webView = getBridge().getWebView();
+                webView.clearCache(true);
+                webView.getSettings().setCacheMode(WebSettings.LOAD_NO_CACHE);
+            }
+        } catch (Exception ignored) {}
+    }
+}
+EOF
+
     sed -i "s/versionCode [0-9]\+/versionCode 3/g; s/versionName \"[^\"]*\"/versionName \"1.2.0\"/g" android/app/build.gradle || true
     sed -i "s/gradle-8.2.1-all.zip/gradle-8.2.1-bin.zip/g; s/networkTimeout=10000/networkTimeout=120000/g" android/gradle/wrapper/gradle-wrapper.properties || true
 
