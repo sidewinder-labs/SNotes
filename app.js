@@ -28,7 +28,8 @@ let state = {
   panX: window.innerWidth / 2 - 450,
   panY: window.innerHeight / 2 - 250,
   zoom: 1.0,
-  sidebarOpen: false
+  sidebarOpen: false,
+  theme: 'dark'
 };
 
 // Curated pastel/dark colors for note backgrounds
@@ -95,7 +96,8 @@ function flushToLocalStorage() {
       panX: state.panX,
       panY: state.panY,
       zoom: state.zoom,
-      sidebarOpen: state.sidebarOpen
+      sidebarOpen: state.sidebarOpen,
+      theme: state.theme || 'dark'
     }));
     scheduleGoogleDriveAutoSync();
   } catch (err) {
@@ -159,6 +161,9 @@ function loadFromLocalStorage() {
       state.panY = parsed.panY !== undefined ? parsed.panY : state.panY;
       state.zoom = parsed.zoom !== undefined ? parsed.zoom : state.zoom;
       state.sidebarOpen = parsed.sidebarOpen !== undefined ? parsed.sidebarOpen : state.sidebarOpen;
+      if (['dark', 'light', 'warm'].includes(parsed.theme)) {
+        state.theme = parsed.theme;
+      }
 
       const activeFlow = getActiveFlow();
       if (activeFlow && (!activeFlow.sprints || activeFlow.sprints.length === 0) && state.canvasSubView === 'sprints') {
@@ -530,6 +535,7 @@ const kanbanView = document.getElementById('kanban-view');
 // --- Initialization ---
 document.addEventListener('DOMContentLoaded', () => {
   loadFromLocalStorage();
+  initThemeSwitcher();
   initViewToggle();
   initSidebar();
   initGoogleDriveSync();
@@ -555,6 +561,62 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 });
+
+// --- Theme Switching (Dark / Light / Warm) ---
+function isLightOrWarmTheme() {
+  return state.theme === 'light' || state.theme === 'warm';
+}
+
+function resolveNoteTextColor(fontColor) {
+  if (!fontColor || fontColor.toLowerCase() === '#f0f6fc' || fontColor.toLowerCase() === '#ffffff') {
+    return 'var(--text-primary)';
+  }
+  return fontColor;
+}
+
+function resolveSketchStrokeColor(color) {
+  const c = (color || '#f0f6fc').toLowerCase();
+  if (c === '#f0f6fc' || c === '#ffffff') {
+    if (state.theme === 'warm') return '#282015';
+    if (state.theme === 'light') return '#0f172a';
+    return '#f0f6fc';
+  }
+  return color || '#f0f6fc';
+}
+
+function applyTheme(themeName, persist = true) {
+  const validTheme = ['dark', 'light', 'warm'].includes(themeName) ? themeName : 'dark';
+  state.theme = validTheme;
+  document.documentElement.setAttribute('data-theme', validTheme);
+
+  const switcher = document.getElementById('theme-switcher');
+  if (switcher) {
+    switcher.querySelectorAll('.theme-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.theme === validTheme);
+    });
+  }
+
+  if (persist) {
+    saveToLocalStorage();
+  }
+
+  if (state.currentView === 'canvas') {
+    renderCanvas();
+  } else {
+    renderKanban();
+  }
+}
+
+function initThemeSwitcher() {
+  applyTheme(state.theme || 'dark', false);
+  const switcher = document.getElementById('theme-switcher');
+  if (!switcher) return;
+  switcher.querySelectorAll('.theme-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      applyTheme(btn.dataset.theme, true);
+    });
+  });
+}
 
 // --- View Swapping ---
 function initViewToggle() {
@@ -2325,17 +2387,18 @@ function toggleColorPicker(note, colorBtn, cardEl) {
   textColors.forEach(c => {
     const dot = document.createElement('div');
     dot.className = 'color-dot';
-    dot.style.background = c;
+    dot.style.background = c === '#f0f6fc' ? 'var(--text-primary)' : c;
     dot.style.borderRadius = '2px';
     dot.addEventListener('click', () => {
       note.fontColor = c;
+      const resolved = resolveNoteTextColor(c);
       const textarea = cardEl.querySelector('.note-textarea');
       const highlightLayer = cardEl.querySelector('.syntax-highlight-layer');
       if (textarea && (!note.contentType || note.contentType === 'text')) {
-        textarea.style.color = c;
+        textarea.style.color = resolved;
       }
       if (highlightLayer && (!note.contentType || note.contentType === 'text')) {
-        highlightLayer.style.color = c;
+        highlightLayer.style.color = resolved;
       }
       popover.remove();
       saveToLocalStorage();
@@ -2390,7 +2453,7 @@ function drawSingleStroke(ctx, stroke) {
     ctx.strokeStyle = stroke.color || '#d29922';
     ctx.lineWidth = (stroke.width || 4) * 3;
   } else {
-    ctx.strokeStyle = stroke.color || '#f0f6fc';
+    ctx.strokeStyle = resolveSketchStrokeColor(stroke.color);
     ctx.lineWidth = stroke.width || 2;
   }
 
@@ -3961,7 +4024,7 @@ function buildNoteEditorBody(note, div, isModal = false, computed = null) {
         textarea.style.color = 'transparent';
       } else {
         highlightLayer.innerHTML = '';
-        textarea.style.color = note.fontColor || '#f0f6fc';
+        textarea.style.color = resolveNoteTextColor(note.fontColor);
       }
     }
   };
@@ -4115,7 +4178,7 @@ function buildNoteEditorBody(note, div, isModal = false, computed = null) {
   visibleBrushColors.forEach(c => {
     const dot = document.createElement('div');
     dot.className = `brush-color-btn ${note.brushColor === c ? 'active' : ''}`;
-    dot.style.background = c;
+    dot.style.background = c === '#f0f6fc' ? resolveSketchStrokeColor(c) : c;
     dot.addEventListener('click', () => {
       note.brushColor = c;
       if (note.sketchTool === 'eraser' || note.sketchTool === 'pan') {
