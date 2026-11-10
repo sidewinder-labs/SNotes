@@ -175,17 +175,17 @@ jobs:
               }
           }
           EOF
-          sed -i 's/versionCode [0-9]\+/versionCode 3/g; s/versionName "[^"]*"/versionName "1.2.0"/g' android/app/build.gradle || true
+          sed -i 's/versionCode [0-9]\+/versionCode 4/g; s/versionName "[^"]*"/versionName "2.0.0"/g' android/app/build.gradle || true
           sed -i 's/gradle-8.2.1-all.zip/gradle-8.2.1-bin.zip/g; s/networkTimeout=10000/networkTimeout=120000/g' android/gradle/wrapper/gradle-wrapper.properties || true
           cp -rf src-tauri/icons/android/mipmap-* android/app/src/main/res/ 2>/dev/null || true
           cp -rf src-tauri/icons/android/values/* android/app/src/main/res/values/ 2>/dev/null || true
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk ../SNotes_1.2.0_android.apk
+          cp app/build/outputs/apk/debug/app-debug.apk ../SNotes_2.0.0_android.apk
 
       - name: Upload Android APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: SNotes-Android-APK
-          path: SNotes_1.2.0_android.apk
+          path: SNotes_2.0.0_android.apk

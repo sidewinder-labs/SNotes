@@ -10,7 +10,7 @@ echo " Building SNotes Installers via Docker"
 echo " Output folder: ./releases/"
 echo "=========================================="
 
-if [ ! -f releases/SNotes_1.2.0_amd64.AppImage ] || [ ! -f releases/SNotes_1.2.0_x64-setup.exe ]; then
+if [ ! -f releases/SNotes_2.0.0_amd64.AppImage ] || [ ! -f releases/SNotes_2.0.0_x64-setup.exe ]; then
 docker run --rm \
   -v "$PWD:/workspace" \
   -w /workspace \
@@ -50,19 +50,19 @@ docker run --rm \
     echo "--> [3/4] Building Linux packages (.deb & AppImage)..."
     export APPIMAGE_EXTRACT_AND_RUN=1
     export NO_STRIP=true
-    if [ ! -f /workspace/releases/SNotes_1.2.0_amd64.AppImage ] || [ ! -f /workspace/releases/SNotes_1.2.0_amd64.deb ]; then
+    if [ ! -f /workspace/releases/SNotes_2.0.0_amd64.AppImage ] || [ ! -f /workspace/releases/SNotes_2.0.0_amd64.deb ]; then
       rm -rf src-tauri/target/release/bundle
       cargo tauri build --bundles deb,appimage || cargo tauri build --bundles deb
       mkdir -p /workspace/releases
-      find src-tauri/target/release/bundle -type f \( -name "*1.2.0*.AppImage" -o -name "*1.2.0*.deb" -o -name "*1.2.0*.rpm" \) -exec cp -v {} /workspace/releases/ \; || true
+      find src-tauri/target/release/bundle -type f \( -name "*2.0.0*.AppImage" -o -name "*2.0.0*.deb" -o -name "*2.0.0*.rpm" \) -exec cp -v {} /workspace/releases/ \; || true
     fi
 
     echo "--> [4/4] Building Windows NSIS Installer (.exe)..."
-    if [ ! -f /workspace/releases/SNotes_1.2.0_x64-setup.exe ]; then
+    if [ ! -f /workspace/releases/SNotes_2.0.0_x64-setup.exe ]; then
       rm -rf src-tauri/target/x86_64-pc-windows-msvc/release/bundle
       cargo tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc || \
       (sleep 3 && cargo tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc)
-      find src-tauri/target/x86_64-pc-windows-msvc/release/bundle -type f \( -name "*1.2.0*.exe" -o -name "*1.2.0*.msi" \) -exec cp -v {} /workspace/releases/ \; || true
+      find src-tauri/target/x86_64-pc-windows-msvc/release/bundle -type f \( -name "*2.0.0*.exe" -o -name "*2.0.0*.msi" \) -exec cp -v {} /workspace/releases/ \; || true
     fi
 
     chown -R "'"$(id -u):$(id -g)"'" /workspace/releases /workspace/dist /workspace/src-tauri/target || true
@@ -72,8 +72,8 @@ else
 fi
 
 if command -v flatpak >/dev/null 2>&1 && [ -f src-tauri/target/release/snotes ]; then
-  if [ ! -f releases/SNotes_1.2.0_x86_64.flatpak ]; then
-    echo "--> [5/6] Building Flatpak bundle (SNotes_1.2.0_x86_64.flatpak)..."
+  if [ ! -f releases/SNotes_2.0.0_x86_64.flatpak ]; then
+    echo "--> [5/6] Building Flatpak bundle (SNotes_2.0.0_x86_64.flatpak)..."
     rm -rf build-dir flatpak-repo
     mkdir -p build-dir/files/bin build-dir/files/share/icons/hicolor/scalable/apps build-dir/files/share/applications
     cp src-tauri/target/release/snotes build-dir/files/bin/snotes
@@ -91,15 +91,15 @@ if command -v flatpak >/dev/null 2>&1 && [ -f src-tauri/target/release/snotes ];
       --env=WEBKIT_DISABLE_DMABUF_RENDERER=1 \
       --env=WEBKIT_DISABLE_COMPOSITING_MODE=1
     flatpak build-export --disable-sandbox flatpak-repo build-dir
-    flatpak build-bundle flatpak-repo releases/SNotes_1.2.0_x86_64.flatpak com.flownotes.app
+    flatpak build-bundle flatpak-repo releases/SNotes_2.0.0_x86_64.flatpak com.flownotes.app
     rm -rf build-dir flatpak-repo
   else
     echo "--> [5/6] Flatpak bundle already built, skipping..."
   fi
 fi
 
-if [ ! -f releases/SNotes_1.2.0_android.apk ]; then
-echo "--> [6/6] Building Android APK (SNotes_1.2.0_android.apk) via Docker..."
+if [ ! -f releases/SNotes_2.0.0_android.apk ]; then
+echo "--> [6/6] Building Android APK (SNotes_2.0.0_android.apk) via Docker..."
 docker run --rm \
   -v "$PWD:/workspace" \
   -w /workspace \
@@ -186,7 +186,7 @@ public class MainActivity extends BridgeActivity {
 }
 EOF
 
-    sed -i "s/versionCode [0-9]\+/versionCode 3/g; s/versionName \"[^\"]*\"/versionName \"1.2.0\"/g" android/app/build.gradle || true
+    sed -i "s/versionCode [0-9]\+/versionCode 4/g; s/versionName \"[^\"]*\"/versionName \"2.0.0\"/g" android/app/build.gradle || true
     sed -i "s/gradle-8.2.1-all.zip/gradle-8.2.1-bin.zip/g; s/networkTimeout=10000/networkTimeout=120000/g" android/gradle/wrapper/gradle-wrapper.properties || true
 
     # Copy custom app icons from src-tauri/icons/android into the Capacitor Android res folder
@@ -197,7 +197,7 @@ EOF
     chmod +x gradlew
     ./gradlew assembleDebug --no-daemon || (sleep 3 && ./gradlew assembleDebug --no-daemon)
 
-    cp -v app/build/outputs/apk/debug/app-debug.apk /workspace/releases/SNotes_1.2.0_android.apk
+    cp -v app/build/outputs/apk/debug/app-debug.apk /workspace/releases/SNotes_2.0.0_android.apk
     chown -R "'"$(id -u):$(id -g)"'" /workspace/releases /workspace/android /workspace/node_modules /workspace/package-lock.json || true
   '
 else
