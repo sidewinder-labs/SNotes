@@ -24,7 +24,11 @@ let state = {
   canvasSubView: 'backlog',
   canvasGroupFilter: 'all',
   canvasStatusFilter: 'all',
+  canvasPriorityFilter: 'all',
+  canvasTagFilter: 'all',
   kanbanActiveView: 'backlog',
+  kanbanPriorityFilter: 'all',
+  kanbanTagFilter: 'all',
   panX: window.innerWidth / 2 - 450,
   panY: window.innerHeight / 2 - 250,
   zoom: 1.0,
@@ -380,7 +384,7 @@ function renderMarkdownHTML(md) {
       const taskMatch = itemContent.match(/^\[([ xX])\]\s+(.*)$/);
       if (taskMatch) {
         const checked = taskMatch[1].toLowerCase() === 'x' ? 'checked' : '';
-        html += `<li class="md-task-item"><input type="checkbox" disabled ${checked}> <span>${renderInlineMarkdown(taskMatch[2])}</span></li>`;
+        html += `<li class="md-task-item"><input type="checkbox" class="md-task-checkbox" data-line-index="${i}" ${checked}> <span>${renderInlineMarkdown(taskMatch[2])}</span></li>`;
       } else {
         html += `<li>${renderInlineMarkdown(itemContent)}</li>`;
       }
@@ -443,6 +447,19 @@ function moveNotesToDestination(noteIds, destinationValue) {
   if (!flow.connections) flow.connections = [];
 
   const ids = Array.isArray(noteIds) ? noteIds : Array.from(noteIds);
+  if (ids.length === 0 || !destinationValue) return;
+
+  if (destinationValue.startsWith('copyflow-')) {
+    const targetFlowId = destinationValue.replace('copyflow-', '');
+    copyOrMoveNotesToFlow(ids, targetFlowId, false);
+    return;
+  }
+  if (destinationValue.startsWith('moveflow-')) {
+    const targetFlowId = destinationValue.replace('moveflow-', '');
+    copyOrMoveNotesToFlow(ids, targetFlowId, true);
+    return;
+  }
+
   const idSet = new Set(ids);
 
   if (destinationValue === 'backlog') {
@@ -546,6 +563,8 @@ document.addEventListener('DOMContentLoaded', () => {
   initKanbanStaticListeners();
   setupCanvasFilters();
   setupSelectionActions();
+  initGlobalSearchModal();
+  initConnectionEditModal();
   populateFlowSelector();
   updateViewVisibility();
   
@@ -622,13 +641,24 @@ function initThemeSwitcher() {
 function initViewToggle() {
   const canvasBtn = document.getElementById('canvas-view-btn');
   const kanbanBtn = document.getElementById('kanban-view-btn');
+  const templateSelect = document.getElementById('template-note-select');
   
   canvasBtn.addEventListener('click', () => switchView('canvas'));
   kanbanBtn.addEventListener('click', () => switchView('kanban'));
   
   document.getElementById('add-note-btn').addEventListener('click', () => {
-    createNewNote();
+    createNewNote('open', '');
   });
+
+  if (templateSelect) {
+    templateSelect.addEventListener('change', (e) => {
+      const tpl = e.target.value;
+      if (tpl) {
+        createNewNote('open', tpl);
+        e.target.value = '';
+      }
+    });
+  }
 }
 
 function switchView(viewName) {
@@ -671,6 +701,7 @@ function initSidebar() {
   const closeSidebarBtn = document.getElementById('close-sidebar-btn');
   const createFlowBtn = document.getElementById('create-flow-btn');
   const exportBtn = document.getElementById('export-data-btn');
+  const exportMdBtn = document.getElementById('export-markdown-btn');
   const importBtn = document.getElementById('import-data-btn');
   const importInput = document.getElementById('import-file-input');
   
@@ -719,12 +750,185 @@ function initSidebar() {
   if (exportBtn) {
     exportBtn.addEventListener('click', exportWorkspaceJSON);
   }
+  if (exportMdBtn) {
+    exportMdBtn.addEventListener('click', exportFlowToMarkdown);
+  }
   if (importBtn && importInput) {
     importBtn.addEventListener('click', () => importInput.click());
     importInput.addEventListener('change', importWorkspaceJSON);
   }
   
   updateSidebarUI();
+}
+
+function exportFlowToMarkdown() {
+  const flow = getActiveFlow();
+  if (!flow) return;
+  const computed = computeSprintsAndMembership(flow);
+  const lines = [
+    `# ${flow.name}`,
+    `_Exported from SNotes v2.0 on ${new Date().toLocaleString()}_`,
+    ''
+  ];
+
+  const formatNoteMd = (note) => {
+    const tags = getNoteTags(note);
+    const metaParts = [`**Status:** \`${note.status}\``];
+    if (note.priority && note.priority !== 'none') metaParts.push(`**Priority:** \`${note.priority.toUpperCase()}\``);
+    if (note.dueDate) metaParts.push(`**Due:** \`${note.dueDate}\``);
+    if (tags.length > 0) metaParts.push(`**Tags:** ${tags.map(t => `\`#${t}\``).join(' ')}`);
+
+    lines.push(`### ${note.title || 'Untitled'}`);
+    lines.push(metaParts.join(' • '));
+    lines.push('');
+    if (note.content && note.content.trim()) {
+      const cType = note.contentType || 'text';
+      if (['python', 'sql', 'bash', 'typescript'].includes(cType)) {
+        lines.push(`\`\`\`${cType}`);
+        lines.push(note.content);
+        lines.push('```');
+      } else {
+        lines.push(note.content);
+      }
+      lines.push('');
+    }
+    if (note.drawing && Array.isArray(note.drawing.strokes) && note.drawing.strokes.length > 0) {
+      lines.push(`> _Contains vector sketch (${note.drawing.strokes.length} strokes)_`);
+      lines.push('');
+    }
+  };
+
+  if (computed.activeSprints.length > 0) {
+    lines.push('## Active Sprints');
+    lines.push('');
+    computed.activeSprints.forEach(s => {
+      lines.push(`### Sprint: ${s.name} (${s.category || 'General'}) — [${s.status}]`);
+      lines.push('');
+      const sNotes = flow.notes.filter(n => s.noteIds.has(n.id));
+      sNotes.forEach(formatNoteMd);
+    });
+  }
+
+  if (computed.backlogNotes.length > 0) {
+    lines.push('## Backlog');
+    lines.push('');
+    computed.backlogNotes.forEach(formatNoteMd);
+  }
+
+  const archivedNoteIds = new Set(computed.archivedNotes.map(n => n.id));
+  computed.archivedSprints.forEach(s => s.noteIds.forEach(id => archivedNoteIds.add(id)));
+  const archivedList = flow.notes.filter(n => archivedNoteIds.has(n.id));
+  if (archivedList.length > 0) {
+    lines.push('## Archive');
+    lines.push('');
+    archivedList.forEach(formatNoteMd);
+  }
+
+  const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const safeName = (flow.name || 'flow').toLowerCase().replace(/[^a-z0-9-_]+/g, '-');
+  a.href = url;
+  a.download = `${safeName}-notes.md`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+// --- Cross-Flow Note Copy / Move / Duplicate & Flow Duplication ---
+function deepCloneNoteObject(note, newId, offsetX = 0, offsetY = 0) {
+  const cloned = JSON.parse(JSON.stringify(note));
+  cloned.id = newId;
+  cloned.x = (typeof note.x === 'number' ? note.x : 100) + offsetX;
+  cloned.y = (typeof note.y === 'number' ? note.y : 100) + offsetY;
+  delete cloned._redoStrokes;
+  return cloned;
+}
+
+function duplicateNoteInActiveFlow(noteId) {
+  const flow = getActiveFlow();
+  const note = flow.notes.find(n => n.id === noteId);
+  if (!note) return;
+
+  const newId = 'note-' + Date.now() + '-' + Math.floor(Math.random() * 1000);
+  const clone = deepCloneNoteObject(note, newId, 30, 30);
+  clone.title = `${note.title || 'Untitled'} (Copy)`;
+  flow.notes.push(clone);
+
+  // If original note was explicitly in a manual sprint, include the copy in that sprint too
+  (flow.sprints || []).forEach(s => {
+    if (Array.isArray(s.explicitNoteIds) && s.explicitNoteIds.includes(noteId)) {
+      s.explicitNoteIds.push(newId);
+    }
+  });
+
+  saveToLocalStorage();
+  if (state.currentView === 'canvas') renderCanvas();
+  else renderKanban();
+}
+
+function copyOrMoveNotesToFlow(noteIds, targetFlowId, removeOriginal = false) {
+  const srcFlow = getActiveFlow();
+  const targetFlow = state.flows.find(f => f.id === targetFlowId);
+  if (!srcFlow || !targetFlow) return;
+  if (srcFlow.id === targetFlow.id && !removeOriginal) {
+    noteIds.forEach(id => duplicateNoteInActiveFlow(id));
+    return;
+  }
+
+  if (!targetFlow.notes) targetFlow.notes = [];
+  if (!targetFlow.connections) targetFlow.connections = [];
+  if (!targetFlow.sprints) targetFlow.sprints = [];
+
+  const idSet = new Set(noteIds);
+  const idMap = {};
+  const nowBase = Date.now();
+
+  noteIds.forEach((oldId, idx) => {
+    const srcNote = srcFlow.notes.find(n => n.id === oldId);
+    if (!srcNote) return;
+    const newId = `note-${nowBase}-${idx}-${Math.floor(Math.random() * 1000)}`;
+    idMap[oldId] = newId;
+    const clone = deepCloneNoteObject(srcNote, newId, 20, 20);
+    targetFlow.notes.push(clone);
+  });
+
+  // Preserve internal connections among the copied/moved notes
+  (srcFlow.connections || []).forEach((conn, idx) => {
+    if (idMap[conn.from] && idMap[conn.to]) {
+      const clonedConn = JSON.parse(JSON.stringify(conn));
+      clonedConn.id = `conn-${nowBase}-${idx}-${Math.floor(Math.random() * 1000)}`;
+      clonedConn.from = idMap[conn.from];
+      clonedConn.to = idMap[conn.to];
+      targetFlow.connections.push(clonedConn);
+    }
+  });
+
+  if (removeOriginal && srcFlow.id !== targetFlow.id) {
+    srcFlow.notes = srcFlow.notes.filter(n => !idSet.has(n.id));
+    srcFlow.connections = (srcFlow.connections || []).filter(c => !idSet.has(c.from) && !idSet.has(c.to));
+    (srcFlow.sprints || []).forEach(s => {
+      if (s.explicitNoteIds) {
+        s.explicitNoteIds = s.explicitNoteIds.filter(nid => !idSet.has(nid));
+      }
+    });
+  }
+
+  saveToLocalStorage(true);
+  if (state.currentView === 'canvas') renderCanvas();
+  else renderKanban();
+}
+
+function duplicateFlow(flowId) {
+  const srcFlow = state.flows.find(f => f.id === flowId);
+  if (!srcFlow) return;
+  const clonedFlow = JSON.parse(JSON.stringify(srcFlow));
+  const now = Date.now();
+  clonedFlow.id = `flow-${now}`;
+  clonedFlow.name = `${srcFlow.name} (Copy)`;
+  state.flows.push(clonedFlow);
+  selectActiveFlow(clonedFlow.id);
 }
 
 function exportWorkspaceJSON() {
@@ -1470,6 +1674,26 @@ function renderSidebarFlows() {
     });
     
     item.appendChild(nameSpan);
+
+    const actionsRight = document.createElement('div');
+    actionsRight.style.display = 'flex';
+    actionsRight.style.alignItems = 'center';
+    actionsRight.style.gap = '4px';
+
+    const dupFlowBtn = document.createElement('div');
+    dupFlowBtn.className = 'flow-delete';
+    dupFlowBtn.title = 'Duplicate entire Flow';
+    dupFlowBtn.innerHTML = `
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+      </svg>
+    `;
+    dupFlowBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      duplicateFlow(flow.id);
+    });
+    actionsRight.appendChild(dupFlowBtn);
     
     if (state.flows.length > 1) {
       const delBtn = document.createElement('div');
@@ -1489,8 +1713,9 @@ function renderSidebarFlows() {
           selectActiveFlow(nextFlowId);
         }
       });
-      item.appendChild(delBtn);
+      actionsRight.appendChild(delBtn);
     }
+    item.appendChild(actionsRight);
     
     flowList.appendChild(item);
   });
@@ -2084,8 +2309,133 @@ function computeSprintsAndMembership(flow) {
   };
 }
 
+// --- Note Templates, Tags, Checklists, & Metadata Helpers ---
+const NOTE_TEMPLATES = {
+  task: {
+    title: 'User Story / Task',
+    contentType: 'markdown',
+    mdViewMode: 'edit',
+    priority: 'medium',
+    tags: ['story'],
+    bgColor: 'hsla(210, 70%, 25%, 0.6)',
+    content: `## Goal\nDescribe the user story or feature objective.\n\n## Acceptance Criteria\n- [ ] Core implementation complete\n- [ ] Edge cases handled\n- [ ] Verified on Desktop & Mobile`
+  },
+  bug: {
+    title: 'Bug: Issue Summary',
+    contentType: 'markdown',
+    mdViewMode: 'edit',
+    priority: 'high',
+    tags: ['bug'],
+    bgColor: 'hsla(350, 70%, 25%, 0.6)',
+    content: `## Steps to Reproduce\n1. Go to...\n2. Click on...\n\n## Expected vs Actual\n- **Expected:** \n- **Actual:** \n\n## Fix Checklist\n- [ ] Root cause identified\n- [ ] Fix verified`
+  },
+  meeting: {
+    title: `Meeting Notes (${new Date().toISOString().slice(0, 10)})`,
+    contentType: 'markdown',
+    mdViewMode: 'edit',
+    priority: 'low',
+    tags: ['meeting'],
+    bgColor: 'hsla(270, 65%, 25%, 0.6)',
+    content: `## Agenda & Key Points\n- Topic 1:\n- Topic 2:\n\n## Action Items\n- [ ] Follow up on deliverables\n- [ ] Update sprint board`
+  },
+  checklist: {
+    title: 'Action Checklist',
+    contentType: 'markdown',
+    mdViewMode: 'preview',
+    priority: 'medium',
+    tags: ['todo'],
+    bgColor: 'hsla(140, 60%, 22%, 0.6)',
+    content: `### Tasks\n- [ ] First action item\n- [ ] Second action item\n- [ ] Third action item`
+  },
+  code: {
+    title: 'Code Snippet',
+    contentType: 'python',
+    mdViewMode: 'edit',
+    priority: 'none',
+    tags: ['code'],
+    bgColor: 'hsla(220, 15%, 15%, 0.6)',
+    content: `def process_items(items: list) -> list:\n    # Write snippet here\n    return [item for item in items if item is not None]\n`
+  }
+};
+
+function getNoteTags(note) {
+  const tagSet = new Set();
+  if (Array.isArray(note.tags)) {
+    note.tags.forEach(t => {
+      const clean = String(t || '').trim().replace(/^#+/, '').toLowerCase();
+      if (clean) tagSet.add(clean);
+    });
+  }
+  const text = String(note.content || '');
+  const regex = /(?:^|\s)#([a-zA-Z][a-zA-Z0-9_-]{1,24})\b/gm;
+  let m;
+  while ((m = regex.exec(text)) !== null) {
+    tagSet.add(m[1].toLowerCase());
+  }
+  return Array.from(tagSet);
+}
+
+function getAllFlowTags(flow) {
+  const all = new Set();
+  ((flow && flow.notes) || []).forEach(n => {
+    getNoteTags(n).forEach(t => all.add(t));
+  });
+  return Array.from(all).sort();
+}
+
+function getNoteChecklistProgress(note) {
+  const lines = String((note && note.content) || '').split('\n');
+  let total = 0;
+  let done = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^\s*[-*+]\s+\[([ xX])\]\s+/);
+    if (m) {
+      total++;
+      if (m[1].toLowerCase() === 'x') done++;
+    }
+  }
+  return {
+    total,
+    done,
+    percent: total > 0 ? Math.round((done / total) * 100) : 0
+  };
+}
+
+function toggleNoteChecklistItem(note, lineIndex) {
+  const lines = String(note.content || '').split('\n');
+  if (lineIndex < 0 || lineIndex >= lines.length) return false;
+  const line = lines[lineIndex];
+  if (/^(\s*[-*+]\s+\[)[ ](\]\s+.*)$/.test(line)) {
+    lines[lineIndex] = line.replace(/^(\s*[-*+]\s+\[)[ ](\]\s+.*)$/, '$1x$2');
+  } else if (/^(\s*[-*+]\s+\[)[xX](\]\s+.*)$/.test(line)) {
+    lines[lineIndex] = line.replace(/^(\s*[-*+]\s+\[)[xX](\]\s+.*)$/, '$1 $2');
+  } else {
+    return false;
+  }
+  note.content = lines.join('\n');
+  saveToLocalStorage();
+  return true;
+}
+
+function isNoteOverdue(note) {
+  if (!note || !note.dueDate || note.status === 'completed') return false;
+  const todayStr = new Date().toISOString().slice(0, 10);
+  return note.dueDate < todayStr;
+}
+
+function noteMatchesMetaFilters(note, priorityFilter, tagFilter) {
+  if (priorityFilter && priorityFilter !== 'all') {
+    if ((note.priority || 'none') !== priorityFilter) return false;
+  }
+  if (tagFilter && tagFilter !== 'all') {
+    const tags = getNoteTags(note);
+    if (!tags.includes(tagFilter)) return false;
+  }
+  return true;
+}
+
 // --- Dynamic CRUD for notes ---
-function createNewNote(status = 'open') {
+function createNewNote(status = 'open', templateKey = '') {
   const flow = getActiveFlow();
   const computed = computeSprintsAndMembership(flow);
   
@@ -2102,17 +2452,25 @@ function createNewNote(status = 'open') {
   const id = 'note-' + Date.now();
   const colors = ['hsla(210, 70%, 25%, 0.6)', 'hsla(270, 65%, 25%, 0.6)', 'hsla(25, 75%, 25%, 0.6)', 'hsla(140, 60%, 22%, 0.6)'];
   const randomColor = colors[Math.floor(Math.random() * colors.length)];
+  const tpl = templateKey && NOTE_TEMPLATES[templateKey] ? NOTE_TEMPLATES[templateKey] : null;
   
   const newNote = {
     id: id,
-    title: 'New Note',
-    content: '',
-    contentType: 'text',
-    mdViewMode: 'edit',
-    bgColor: randomColor,
+    title: tpl ? tpl.title : 'New Note',
+    content: tpl ? tpl.content : '',
+    contentType: tpl ? tpl.contentType : 'text',
+    mdViewMode: tpl ? tpl.mdViewMode : 'edit',
+    bgColor: tpl ? tpl.bgColor : randomColor,
     fontColor: '#f0f6fc',
     fontSize: '14px',
     status: status,
+    priority: tpl ? tpl.priority : 'none',
+    dueDate: '',
+    tags: tpl && Array.isArray(tpl.tags) ? [...tpl.tags] : [],
+    attachments: [],
+    width: 300,
+    height: 340,
+    collapsed: false,
     x: canvasX,
     y: canvasY,
     drawing: { strokes: [], zoom: 1, panX: 0, panY: 0 },
@@ -2204,11 +2562,62 @@ function deleteNote(id) {
   }
 }
 
-// --- Connections Rendering (Bézier Curves) ---
+// --- Connections Rendering (Bézier Curves, Styles, Colors & Labels) ---
+let editingConnectionId = null;
+
+function initConnectionEditModal() {
+  const modal = document.getElementById('connection-edit-modal');
+  const cancelBtn = document.getElementById('conn-cancel-btn');
+  const saveBtn = document.getElementById('conn-save-btn');
+  const deleteBtn = document.getElementById('conn-delete-btn');
+  if (!modal) return;
+
+  cancelBtn.addEventListener('click', () => {
+    editingConnectionId = null;
+    modal.classList.add('hidden');
+  });
+
+  saveBtn.addEventListener('click', () => {
+    const flow = getActiveFlow();
+    const conn = (flow.connections || []).find(c => c.id === editingConnectionId);
+    if (conn) {
+      conn.label = document.getElementById('conn-label-input').value.trim();
+      conn.style = document.getElementById('conn-style-select').value || 'solid';
+      conn.color = document.getElementById('conn-color-select').value || '#58a6ff';
+      saveToLocalStorage();
+      renderConnections();
+    }
+    editingConnectionId = null;
+    modal.classList.add('hidden');
+  });
+
+  deleteBtn.addEventListener('click', () => {
+    const flow = getActiveFlow();
+    if (editingConnectionId) {
+      flow.connections = (flow.connections || []).filter(c => c.id !== editingConnectionId);
+      saveToLocalStorage();
+      renderCanvas();
+    }
+    editingConnectionId = null;
+    modal.classList.add('hidden');
+  });
+}
+
+function openConnectionEditModal(conn) {
+  const modal = document.getElementById('connection-edit-modal');
+  if (!modal || !conn) return;
+  editingConnectionId = conn.id;
+  document.getElementById('conn-label-input').value = conn.label || '';
+  document.getElementById('conn-style-select').value = conn.style || 'solid';
+  document.getElementById('conn-color-select').value = conn.color || '#58a6ff';
+  modal.classList.remove('hidden');
+  document.getElementById('conn-label-input').focus();
+}
+
 function renderConnections() {
   const flow = getActiveFlow();
   
-  const paths = connectionsSvg.querySelectorAll('path:not([id]):not(.active-drag)');
+  const paths = connectionsSvg.querySelectorAll('path:not([id]):not(.active-drag), g.conn-label-group');
   paths.forEach(p => p.remove());
   
   const visibleIds = window.visibleNoteIdsOnCanvas || new Set(flow.notes.map(n => n.id));
@@ -2232,16 +2641,54 @@ function renderConnections() {
         
         path.setAttribute('d', d);
         path.setAttribute('marker-end', 'url(#arrow)');
+        if (conn.color) {
+          path.style.stroke = conn.color;
+        }
+        if (conn.style === 'dashed') {
+          path.classList.add('conn-dashed');
+        } else if (conn.style === 'animated') {
+          path.classList.add('conn-animated');
+        }
         
-        path.addEventListener('click', () => {
-          if (confirm('Delete this connection link?')) {
-            flow.connections = flow.connections.filter(c => c.id !== conn.id);
-            saveToLocalStorage();
-            renderCanvas();
-          }
+        path.addEventListener('click', (e) => {
+          e.stopPropagation();
+          openConnectionEditModal(conn);
         });
         
         connectionsSvg.appendChild(path);
+
+        if (conn.label && conn.label.trim()) {
+          const midX = (fromPos.x + toPos.x) / 2;
+          const midY = (fromPos.y + toPos.y) / 2;
+          const labelText = conn.label.trim();
+          const approxWidth = Math.max(44, labelText.length * 6.8 + 16);
+          const boxHeight = 20;
+
+          const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+          g.setAttribute('class', 'conn-label-group');
+          g.addEventListener('click', (e) => {
+            e.stopPropagation();
+            openConnectionEditModal(conn);
+          });
+
+          const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+          rect.setAttribute('class', 'conn-label-bg');
+          rect.setAttribute('x', midX - approxWidth / 2);
+          rect.setAttribute('y', midY - boxHeight / 2);
+          rect.setAttribute('width', approxWidth);
+          rect.setAttribute('height', boxHeight);
+          if (conn.color) rect.style.stroke = conn.color;
+
+          const textEl = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+          textEl.setAttribute('class', 'conn-label-text');
+          textEl.setAttribute('x', midX);
+          textEl.setAttribute('y', midY + 1);
+          textEl.textContent = labelText;
+
+          g.appendChild(rect);
+          g.appendChild(textEl);
+          connectionsSvg.appendChild(g);
+        }
       }
     }
   });
@@ -2252,10 +2699,12 @@ function getPortCanvasCoords(portElement) {
   const noteId = node.dataset.id;
   const flow = getActiveFlow();
   const note = flow.notes.find(n => n.id === noteId);
+  const w = (note && note.width) || 300;
+  const h = (note && note.collapsed) ? 40 : ((note && note.height) || 340);
   
   const isInput = portElement.classList.contains('port-input');
-  const portX = note.x + (isInput ? 0 : 300);
-  const portY = note.y + 170;
+  const portX = note.x + (isInput ? 0 : w);
+  const portY = note.y + h / 2;
   
   return { x: portX, y: portY };
 }
@@ -2298,6 +2747,11 @@ function renderCanvas() {
     
     notesToRender = flow.notes.filter(n => visibleNoteIds.has(n.id));
   }
+
+  // Apply Priority & Tag filters
+  notesToRender = notesToRender.filter(n =>
+    noteMatchesMetaFilters(n, state.canvasPriorityFilter, state.canvasTagFilter)
+  );
   
   window.visibleNoteIdsOnCanvas = new Set(notesToRender.map(n => n.id));
   
@@ -2314,10 +2768,12 @@ function renderCanvas() {
 
 function createNoteDOMNode(note, computed) {
   const div = document.createElement('div');
-  div.className = `note-node status-${note.status}`;
+  div.className = `note-node status-${note.status}${note.collapsed ? ' collapsed' : ''}`;
   div.dataset.id = note.id;
   div.style.left = `${note.x}px`;
   div.style.top = `${note.y}px`;
+  div.style.width = `${note.width || 300}px`;
+  div.style.height = `${note.height || 340}px`;
   div.style.borderLeftColor = note.bgColor.replace('0.6', '0.9');
   
   const inputPort = document.createElement('div');
@@ -2332,7 +2788,7 @@ function createNoteDOMNode(note, computed) {
   outputPort.title = 'Output link';
   div.appendChild(outputPort);
   
-  const { header } = buildNoteEditorBody(note, div, false, computed);
+  const { header, canvasEl } = buildNoteEditorBody(note, div, false, computed);
 
   header.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
@@ -2344,6 +2800,68 @@ function createNoteDOMNode(note, computed) {
     dragNodeOffset.y = e.clientY - note.y * state.zoom;
     div.style.zIndex = 1000;
   });
+
+  // Double-clicking header collapses / expands the note on the Canvas
+  header.addEventListener('dblclick', (e) => {
+    if (e.target.closest('button') || e.target.closest('select') || e.target.closest('input')) return;
+    note.collapsed = !note.collapsed;
+    div.classList.toggle('collapsed', Boolean(note.collapsed));
+    const colBtn = header.querySelector('.collapse-note-btn');
+    if (colBtn) colBtn.textContent = note.collapsed ? '+' : '−';
+    renderConnections();
+    renderMinimap();
+    saveToLocalStorage();
+  });
+
+  // Bottom-Right Resize Handle
+  const resizeHandle = document.createElement('div');
+  resizeHandle.className = 'note-resize-handle';
+  resizeHandle.title = 'Drag to resize note';
+  resizeHandle.innerHTML = `<svg width="10" height="10" viewBox="0 0 10 10"><path d="M9 1L1 9M9 5L5 9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`;
+  div.appendChild(resizeHandle);
+
+  let isResizing = false;
+  let resizeStart = { x: 0, y: 0, w: 300, h: 340 };
+  resizeHandle.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    isResizing = true;
+    resizeHandle.setPointerCapture(e.pointerId);
+    resizeStart = {
+      x: e.clientX,
+      y: e.clientY,
+      w: note.width || 300,
+      h: note.height || 340
+    };
+  });
+  resizeHandle.addEventListener('pointermove', (e) => {
+    if (!isResizing) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const dx = (e.clientX - resizeStart.x) / state.zoom;
+    const dy = (e.clientY - resizeStart.y) / state.zoom;
+    note.width = Math.round(Math.min(Math.max(resizeStart.w + dx, 240), 900));
+    note.height = Math.round(Math.min(Math.max(resizeStart.h + dy, 220), 900));
+    div.style.width = `${note.width}px`;
+    div.style.height = `${note.height}px`;
+    if (note.activeTab === 'sketch' && canvasEl) {
+      resizeCanvasBacking(canvasEl);
+      redrawVectorCanvas(canvasEl, note);
+    }
+    renderConnections();
+    renderMinimap();
+  });
+  const endResize = (e) => {
+    if (!isResizing) return;
+    e.stopPropagation();
+    isResizing = false;
+    if (resizeHandle.hasPointerCapture && resizeHandle.hasPointerCapture(e.pointerId)) {
+      resizeHandle.releasePointerCapture(e.pointerId);
+    }
+    saveToLocalStorage();
+  };
+  resizeHandle.addEventListener('pointerup', endResize);
+  resizeHandle.addEventListener('pointercancel', endResize);
   
   return div;
 }
@@ -2537,6 +3055,29 @@ function redrawVectorCanvas(canvas, note, eraserCursor = null) {
   const py = note.drawing.panY || 0;
   ctx.setTransform(dpr * z, 0, 0, dpr * z, dpr * px, dpr * py);
 
+  // Optional background reference image from note attachments
+  if (Array.isArray(note.attachments) && note.attachments.length > 0 && note.showBgImageInSketch !== false) {
+    const firstUrl = note.attachments[0].dataUrl;
+    if (firstUrl) {
+      if (!note._bgImgObj || note._bgImgSrc !== firstUrl) {
+        const img = new Image();
+        note._bgImgSrc = firstUrl;
+        note._bgImgObj = img;
+        img.onload = () => redrawVectorCanvas(canvas, note);
+        img.src = firstUrl;
+      } else if (note._bgImgObj.complete && note._bgImgObj.naturalWidth > 0) {
+        const iw = note._bgImgObj.naturalWidth;
+        const ih = note._bgImgObj.naturalHeight;
+        const maxW = 280;
+        const scale = iw > maxW ? maxW / iw : 1;
+        ctx.save();
+        ctx.globalAlpha = 0.85;
+        ctx.drawImage(note._bgImgObj, 8, 8, iw * scale, ih * scale);
+        ctx.restore();
+      }
+    }
+  }
+
   note.drawing.strokes.forEach(stroke => {
     drawSingleStroke(ctx, stroke);
   });
@@ -2554,6 +3095,60 @@ function redrawVectorCanvas(canvas, note, eraserCursor = null) {
   }
 
   ctx.restore();
+}
+
+function exportNoteSketchToPNG(note, sourceCanvas) {
+  if (!sourceCanvas) return;
+  resizeCanvasBacking(sourceCanvas);
+  redrawVectorCanvas(sourceCanvas, note);
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = sourceCanvas.width;
+  outCanvas.height = sourceCanvas.height;
+  const outCtx = outCanvas.getContext('2d');
+  const isLight = state.theme === 'light' || state.theme === 'warm';
+  outCtx.fillStyle = state.theme === 'warm' ? '#f4ecd8' : (isLight ? '#ffffff' : '#0d1117');
+  outCtx.fillRect(0, 0, outCanvas.width, outCanvas.height);
+  outCtx.drawImage(sourceCanvas, 0, 0);
+
+  const safeTitle = (note.title || 'sketch').replace(/[^a-z0-9-_]+/gi, '_');
+  const a = document.createElement('a');
+  a.href = outCanvas.toDataURL('image/png');
+  a.download = `${safeTitle}.png`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
+function compressImageToDataURL(fileOrBlob, maxDim = 900, quality = 0.78) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const img = new Image();
+      img.onload = () => {
+        let w = img.naturalWidth || img.width;
+        let h = img.naturalHeight || img.height;
+        if (w > maxDim || h > maxDim) {
+          if (w >= h) {
+            h = Math.round((h * maxDim) / w);
+            w = maxDim;
+          } else {
+            w = Math.round((w * maxDim) / h);
+            h = maxDim;
+          }
+        }
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, w);
+        c.height = Math.max(1, h);
+        const ctx = c.getContext('2d');
+        ctx.drawImage(img, 0, 0, c.width, c.height);
+        resolve(c.toDataURL('image/jpeg', quality));
+      };
+      img.onerror = reject;
+      img.src = ev.target.result;
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(fileOrBlob);
+  });
 }
 
 function expandShapeToPoints(stroke) {
@@ -3066,6 +3661,22 @@ function setupCanvasFilters() {
     saveToLocalStorage();
     renderCanvas();
   };
+
+  const prioSelect = document.getElementById('filter-priority-select');
+  if (prioSelect) {
+    prioSelect.onchange = (e) => {
+      state.canvasPriorityFilter = e.target.value;
+      renderCanvas();
+    };
+  }
+
+  const tagSelect = document.getElementById('filter-tag-select');
+  if (tagSelect) {
+    tagSelect.onchange = (e) => {
+      state.canvasTagFilter = e.target.value;
+      renderCanvas();
+    };
+  }
 }
 
 function updateCanvasFiltersUI(computed) {
@@ -3119,6 +3730,28 @@ function updateCanvasFiltersUI(computed) {
     const statusSelect = document.getElementById('filter-status-select');
     statusSelect.value = state.canvasStatusFilter;
   }
+
+  // Populate Priority & Tag filters across all Canvas sub-views
+  const flow = getActiveFlow();
+  const allTags = getAllFlowTags(flow);
+  const tagSelect = document.getElementById('filter-tag-select');
+  if (tagSelect) {
+    if (state.canvasTagFilter !== 'all' && !allTags.includes(state.canvasTagFilter)) {
+      state.canvasTagFilter = 'all';
+    }
+    tagSelect.innerHTML = '<option value="all">All Tags</option>';
+    allTags.forEach(t => {
+      const opt = document.createElement('option');
+      opt.value = t;
+      opt.textContent = `#${t}`;
+      opt.selected = state.canvasTagFilter === t;
+      tagSelect.appendChild(opt);
+    });
+  }
+  const prioSelect = document.getElementById('filter-priority-select');
+  if (prioSelect) {
+    prioSelect.value = state.canvasPriorityFilter || 'all';
+  }
 }
 
 // --- Kanban Static Listeners (Initialized Once) ---
@@ -3137,6 +3770,22 @@ function initKanbanStaticListeners() {
       createNewNote(status);
     });
   });
+
+  const kPrioSelect = document.getElementById('kanban-priority-filter');
+  if (kPrioSelect) {
+    kPrioSelect.addEventListener('change', (e) => {
+      state.kanbanPriorityFilter = e.target.value;
+      renderKanban();
+    });
+  }
+
+  const kTagSelect = document.getElementById('kanban-tag-filter');
+  if (kTagSelect) {
+    kTagSelect.addEventListener('change', (e) => {
+      state.kanbanTagFilter = e.target.value;
+      renderKanban();
+    });
+  }
 
   const editSprintBtn = document.getElementById('edit-sprint-btn');
   const deleteSprintBtn = document.getElementById('delete-sprint-btn');
@@ -3257,11 +3906,11 @@ function updateKanbanSprintDropdown(computed) {
   };
 }
 
-// --- Helper: Build Placement Selector (Sprint / Backlog / Archive) ---
+// --- Helper: Build Placement Selector (Sprint / Backlog / Archive / Copy & Move Across Flows) ---
 function createPlacementSelectElement(note, computed) {
   const select = document.createElement('select');
   select.className = 'mini-select placement-select';
-  select.title = 'Move Note between Sprints, Backlog, and Archive';
+  select.title = 'Move Note between Sprints, Backlog, Archive, or Copy/Move to another Flow';
 
   const currentPlacement = getNoteCurrentPlacement(note, computed);
 
@@ -3295,11 +3944,38 @@ function createPlacementSelectElement(note, computed) {
     select.appendChild(sprintGroup);
   }
 
+  const otherFlows = state.flows.filter(f => f.id !== state.activeFlowId);
+  if (otherFlows.length > 0) {
+    const copyFlowGroup = document.createElement('optgroup');
+    copyFlowGroup.label = 'Copy to Flow';
+    otherFlows.forEach(f => {
+      const opt = document.createElement('option');
+      opt.value = `copyflow-${f.id}`;
+      opt.textContent = `Copy → ${f.name}`;
+      copyFlowGroup.appendChild(opt);
+    });
+    select.appendChild(copyFlowGroup);
+
+    const moveFlowGroup = document.createElement('optgroup');
+    moveFlowGroup.label = 'Move to Flow';
+    otherFlows.forEach(f => {
+      const opt = document.createElement('option');
+      opt.value = `moveflow-${f.id}`;
+      opt.textContent = `Move → ${f.name}`;
+      moveFlowGroup.appendChild(opt);
+    });
+    select.appendChild(moveFlowGroup);
+  }
+
   select.addEventListener('click', e => e.stopPropagation());
   select.addEventListener('pointerdown', e => e.stopPropagation());
   select.addEventListener('change', (e) => {
     e.stopPropagation();
-    moveNotesToDestination([note.id], e.target.value);
+    const val = e.target.value;
+    moveNotesToDestination([note.id], val);
+    if (val.startsWith('copyflow-')) {
+      select.value = currentPlacement;
+    }
     if (state.currentView === 'canvas') renderCanvas();
     else renderKanban();
   });
@@ -3313,6 +3989,27 @@ function renderKanban() {
   const computed = computeSprintsAndMembership(flow);
   
   updateKanbanSprintDropdown(computed);
+
+  // Sync Kanban Priority & Tag filter dropdowns
+  const allTags = getAllFlowTags(flow);
+  const kTagSelect = document.getElementById('kanban-tag-filter');
+  if (kTagSelect) {
+    if (state.kanbanTagFilter !== 'all' && !allTags.includes(state.kanbanTagFilter)) {
+      state.kanbanTagFilter = 'all';
+    }
+    kTagSelect.innerHTML = '<option value="all">All Tags</option>';
+    allTags.forEach(t => {
+      const opt = document.createElement('option');
+      opt.value = t;
+      opt.textContent = `#${t}`;
+      opt.selected = state.kanbanTagFilter === t;
+      kTagSelect.appendChild(opt);
+    });
+  }
+  const kPrioSelect = document.getElementById('kanban-priority-filter');
+  if (kPrioSelect) {
+    kPrioSelect.value = state.kanbanPriorityFilter || 'all';
+  }
   
   const openList = document.getElementById('list-open');
   const progressList = document.getElementById('list-in-progress');
@@ -3336,6 +4033,8 @@ function renderKanban() {
       notesToRender = flow.notes.filter(n => sprint.noteIds.has(n.id));
     }
   }
+
+  notesToRender = notesToRender.filter(n => noteMatchesMetaFilters(n, state.kanbanPriorityFilter, state.kanbanTagFilter));
   
   const groups = { open: [], 'in-progress': [], completed: [] };
   notesToRender.forEach(note => {
@@ -3405,6 +4104,22 @@ function createKanbanCardDOM(note, computed) {
   });
   headerControls.appendChild(checkbox);
 
+  const dupBtn = document.createElement('button');
+  dupBtn.className = 'tool-btn';
+  dupBtn.title = 'Duplicate Note';
+  dupBtn.style.padding = '2px';
+  dupBtn.innerHTML = `
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+    </svg>
+  `;
+  dupBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    duplicateNoteInActiveFlow(note.id);
+  });
+  headerControls.appendChild(dupBtn);
+
   const editBtn = document.createElement('button');
   editBtn.className = 'tool-btn edit-note-btn';
   editBtn.title = 'Edit Note';
@@ -3441,6 +4156,53 @@ function createKanbanCardDOM(note, computed) {
 
   header.appendChild(headerControls);
   card.appendChild(header);
+
+  // Meta badges row (Priority, Due Date, Tags, Checklist Progress)
+  const tags = getNoteTags(note);
+  const progress = getNoteChecklistProgress(note);
+  const hasMeta = (note.priority && note.priority !== 'none') || note.dueDate || tags.length > 0 || progress;
+  if (hasMeta) {
+    const metaRow = document.createElement('div');
+    metaRow.className = 'note-meta-bar';
+    metaRow.style.background = 'transparent';
+    metaRow.style.borderBottom = 'none';
+    metaRow.style.padding = '0';
+
+    if (note.priority && note.priority !== 'none') {
+      const pBadge = document.createElement('span');
+      pBadge.className = `priority-badge priority-${note.priority}`;
+      pBadge.textContent = note.priority;
+      metaRow.appendChild(pBadge);
+    }
+
+    if (note.dueDate) {
+      const dueSpan = document.createElement('span');
+      dueSpan.className = `priority-badge ${isNoteOverdue(note) ? 'priority-critical' : 'priority-low'}`;
+      dueSpan.textContent = `📅 ${note.dueDate}`;
+      metaRow.appendChild(dueSpan);
+    }
+
+    if (progress) {
+      const progPill = document.createElement('span');
+      progPill.className = `checklist-progress-pill ${progress.done === progress.total ? 'all-done' : ''}`;
+      progPill.innerHTML = `☑ ${progress.done}/${progress.total} <span class="checklist-bar-track"><span class="checklist-bar-fill" style="width:${progress.percent}%"></span></span>`;
+      metaRow.appendChild(progPill);
+    }
+
+    tags.forEach(t => {
+      const chip = document.createElement('span');
+      chip.className = 'tag-chip';
+      chip.textContent = `#${t}`;
+      chip.addEventListener('click', (e) => {
+        e.stopPropagation();
+        state.kanbanTagFilter = state.kanbanTagFilter === t ? 'all' : t;
+        renderKanban();
+      });
+      metaRow.appendChild(chip);
+    });
+
+    card.appendChild(metaRow);
+  }
   
   // Preview (Sketch, Markdown, Syntax-Highlighted Code, or Plain Text)
   const cType = note.contentType || 'text';
@@ -3459,6 +4221,15 @@ function createKanbanCardDOM(note, computed) {
       preview.className = 'kanban-card-preview markdown-preview-pane';
       preview.style.padding = '0';
       preview.innerHTML = renderMarkdownHTML(note.content);
+      preview.addEventListener('change', (e) => {
+        const cb = e.target.closest('.md-task-checkbox');
+        if (cb) {
+          e.stopPropagation();
+          const lineIdx = parseInt(cb.dataset.lineIndex, 10);
+          toggleNoteChecklistItem(note, lineIdx);
+          renderKanban();
+        }
+      });
       card.appendChild(preview);
     } else if (['python', 'sql', 'bash', 'typescript'].includes(cType)) {
       const codePre = document.createElement('pre');
@@ -3479,6 +4250,27 @@ function createKanbanCardDOM(note, computed) {
     preview.textContent = 'Empty card';
     card.appendChild(preview);
   }
+
+  // Image Attachments Strip on Kanban Card
+  if (Array.isArray(note.attachments) && note.attachments.length > 0) {
+    const attStrip = document.createElement('div');
+    attStrip.className = 'note-attachments-strip';
+    attStrip.style.padding = '2px 0';
+    note.attachments.forEach(att => {
+      const item = document.createElement('div');
+      item.className = 'note-attachment-item';
+      const img = document.createElement('img');
+      img.src = att.dataUrl;
+      img.alt = att.name || 'Attachment';
+      item.appendChild(img);
+      item.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openNoteEditorModal([note.id]);
+      });
+      attStrip.appendChild(item);
+    });
+    card.appendChild(attStrip);
+  }
   
   // Footer
   const footer = document.createElement('div');
@@ -3492,7 +4284,7 @@ function createKanbanCardDOM(note, computed) {
   badge.textContent = note.status.replace('-', ' ');
   leftFooter.appendChild(badge);
 
-  // Move dropdown directly on Kanban card (Sprint <-> Backlog <-> Archive)
+  // Move dropdown directly on Kanban card (Sprint <-> Backlog <-> Archive <-> Flows)
   const placementSelect = createPlacementSelectElement(note, computed);
   leftFooter.appendChild(placementSelect);
 
@@ -3614,7 +4406,7 @@ function setupSelectionActions() {
     updateFloatingSelectBar();
   };
   
-  // Move / Add selected notes to Backlog, Archive, or any Sprint
+  // Move / Add selected notes to Backlog, Archive, Sprint, or Copy/Move to another Flow
   addSelect.onchange = (e) => {
     const dest = e.target.value;
     if (!dest) return;
@@ -3730,8 +4522,8 @@ function updateFloatingSelectBar() {
       removeSprintBtn.classList.toggle('hidden', !canRemove);
     }
     
-    // Populate dropdown with Special Views (Backlog / Archive) + Sprints
-    addSelect.innerHTML = '<option value="" disabled selected>Move / Add to...</option>';
+    // Populate dropdown with Special Views (Backlog / Archive) + Sprints + Copy/Move to Flow
+    addSelect.innerHTML = '<option value="" disabled selected>Move / Copy to...</option>';
 
     const viewsGroup = document.createElement('optgroup');
     viewsGroup.label = 'Move to View';
@@ -3759,6 +4551,29 @@ function updateFloatingSelectBar() {
     if (sprintsGroup.children.length > 0) {
       addSelect.appendChild(sprintsGroup);
     }
+
+    const otherFlows = state.flows.filter(f => f.id !== state.activeFlowId);
+    if (otherFlows.length > 0) {
+      const copyFlowGroup = document.createElement('optgroup');
+      copyFlowGroup.label = 'Copy Selected to Flow';
+      otherFlows.forEach(f => {
+        const opt = document.createElement('option');
+        opt.value = `copyflow-${f.id}`;
+        opt.textContent = `Copy → ${f.name}`;
+        copyFlowGroup.appendChild(opt);
+      });
+      addSelect.appendChild(copyFlowGroup);
+
+      const moveFlowGroup = document.createElement('optgroup');
+      moveFlowGroup.label = 'Move Selected to Flow';
+      otherFlows.forEach(f => {
+        const opt = document.createElement('option');
+        opt.value = `moveflow-${f.id}`;
+        opt.textContent = `Move → ${f.name}`;
+        moveFlowGroup.appendChild(opt);
+      });
+      addSelect.appendChild(moveFlowGroup);
+    }
   } else {
     bar.classList.add('hidden');
   }
@@ -3773,6 +4588,9 @@ function buildNoteEditorBody(note, div, isModal = false, computed = null) {
   if (!note.contentType) note.contentType = 'text';
   if (!note.mdViewMode) note.mdViewMode = 'edit';
   if (!note.sketchTool) note.sketchTool = 'pen';
+  if (!note.priority) note.priority = 'none';
+  if (!Array.isArray(note.tags)) note.tags = [];
+  if (!Array.isArray(note.attachments)) note.attachments = [];
 
   // Header
   const header = document.createElement('header');
@@ -3813,9 +4631,43 @@ function buildNoteEditorBody(note, div, isModal = false, computed = null) {
   });
   controls.appendChild(colorBtn);
 
+  // Duplicate Note Button
+  const dupBtn = document.createElement('button');
+  dupBtn.className = 'tool-btn';
+  dupBtn.title = 'Duplicate Note';
+  dupBtn.innerHTML = `
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+    </svg>
+  `;
+  dupBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    duplicateNoteInActiveFlow(note.id);
+  });
+  controls.appendChild(dupBtn);
+
   if (isModal) {
     dragHandle.style.display = 'none';
   } else {
+    // Collapse / Expand Note Button
+    const collapseBtn = document.createElement('button');
+    collapseBtn.className = 'tool-btn';
+    collapseBtn.title = 'Collapse / Expand Note (or double-click header)';
+    collapseBtn.textContent = note.collapsed ? '+' : '−';
+    collapseBtn.style.fontWeight = '700';
+    collapseBtn.style.padding = '0 5px';
+    collapseBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      note.collapsed = !note.collapsed;
+      div.classList.toggle('collapsed', Boolean(note.collapsed));
+      collapseBtn.textContent = note.collapsed ? '+' : '−';
+      renderConnections();
+      renderMinimap();
+      saveToLocalStorage();
+    });
+    controls.appendChild(collapseBtn);
+
     const fsBtn = document.createElement('button');
     fsBtn.className = 'tool-btn fullscreen-note-btn';
     fsBtn.title = 'Expand Note (More Tools)';
@@ -3890,7 +4742,7 @@ function buildNoteEditorBody(note, div, isModal = false, computed = null) {
   });
   rightToolbarGroup.appendChild(langSel);
 
-  // Placement Selector (Move between Sprint, Backlog, Archive)
+  // Placement Selector (Move between Sprint, Backlog, Archive, or Copy/Move to Flow)
   const placementSel = createPlacementSelectElement(note, comp);
   rightToolbarGroup.appendChild(placementSel);
   
@@ -3916,7 +4768,7 @@ function buildNoteEditorBody(note, div, isModal = false, computed = null) {
   statusSel.addEventListener('change', (e) => {
     note.status = e.target.value;
     if (!isModal) {
-      div.className = `note-node status-${note.status}`;
+      div.className = `note-node status-${note.status}${note.collapsed ? ' collapsed' : ''}`;
       div.style.borderLeftColor = note.bgColor.replace('0.6', '0.9');
     }
     saveToLocalStorage();
@@ -3929,6 +4781,221 @@ function buildNoteEditorBody(note, div, isModal = false, computed = null) {
   rightToolbarGroup.appendChild(statusSel);
   toolbar.appendChild(rightToolbarGroup);
   div.appendChild(toolbar);
+
+  // --- Metadata Bar: Priority, Due Date, Tags, Checklist Progress, Image Attachment ---
+  const metaBar = document.createElement('div');
+  metaBar.className = 'note-meta-bar';
+
+  const prioSelect = document.createElement('select');
+  prioSelect.className = `priority-select priority-badge priority-${note.priority || 'none'}`;
+  prioSelect.title = 'Task Priority';
+  [
+    { value: 'none', label: 'Priority: —' },
+    { value: 'low', label: 'Low' },
+    { value: 'medium', label: 'Medium' },
+    { value: 'high', label: 'High' },
+    { value: 'critical', label: 'Critical' }
+  ].forEach(p => {
+    const opt = document.createElement('option');
+    opt.value = p.value;
+    opt.textContent = p.label;
+    opt.selected = (note.priority || 'none') === p.value;
+    prioSelect.appendChild(opt);
+  });
+  prioSelect.addEventListener('change', (e) => {
+    e.stopPropagation();
+    note.priority = e.target.value;
+    prioSelect.className = `priority-select priority-badge priority-${note.priority}`;
+    saveToLocalStorage();
+  });
+  metaBar.appendChild(prioSelect);
+
+  const dueInput = document.createElement('input');
+  dueInput.type = 'date';
+  dueInput.className = `note-due-input ${isNoteOverdue(note) ? 'overdue' : ''}`;
+  dueInput.title = 'Due Date';
+  dueInput.value = note.dueDate || '';
+  dueInput.addEventListener('change', (e) => {
+    e.stopPropagation();
+    note.dueDate = e.target.value;
+    dueInput.classList.toggle('overdue', isNoteOverdue(note));
+    saveToLocalStorage();
+  });
+  metaBar.appendChild(dueInput);
+
+  const checklistBadgeHost = document.createElement('span');
+  const refreshChecklistBadge = () => {
+    const prog = getNoteChecklistProgress(note);
+    if (!prog) {
+      checklistBadgeHost.innerHTML = '';
+      return;
+    }
+    checklistBadgeHost.innerHTML = `<span class="checklist-progress-pill ${prog.done === prog.total ? 'all-done' : ''}" title="Checklist Progress">☑ ${prog.done}/${prog.total} <span class="checklist-bar-track"><span class="checklist-bar-fill" style="width:${prog.percent}%"></span></span></span>`;
+  };
+  refreshChecklistBadge();
+  metaBar.appendChild(checklistBadgeHost);
+
+  const tagsContainer = document.createElement('span');
+  tagsContainer.style.display = 'inline-flex';
+  tagsContainer.style.flexWrap = 'wrap';
+  tagsContainer.style.gap = '3px';
+  tagsContainer.style.alignItems = 'center';
+
+  const refreshTagsUI = () => {
+    tagsContainer.innerHTML = '';
+    const allNoteTags = getNoteTags(note);
+    allNoteTags.forEach(t => {
+      const chip = document.createElement('span');
+      chip.className = 'tag-chip';
+      const isExplicit = Array.isArray(note.tags) && note.tags.includes(t);
+      chip.innerHTML = `#${escapeHTML(t)}${isExplicit ? ' <span class="tag-remove" title="Remove tag">&times;</span>' : ''}`;
+      chip.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (e.target.classList.contains('tag-remove')) {
+          note.tags = (note.tags || []).filter(x => x !== t);
+          refreshTagsUI();
+          saveToLocalStorage();
+        } else if (state.currentView === 'canvas') {
+          state.canvasTagFilter = state.canvasTagFilter === t ? 'all' : t;
+          renderCanvas();
+        }
+      });
+      tagsContainer.appendChild(chip);
+    });
+
+    const addTagBtn = document.createElement('button');
+    addTagBtn.type = 'button';
+    addTagBtn.className = 'add-tag-btn';
+    addTagBtn.textContent = '+ Tag';
+    addTagBtn.title = 'Add Tag (or type #tag anywhere in note text)';
+    addTagBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const raw = prompt('Enter tag name (e.g. backend, urgent, v2):');
+      if (!raw) return;
+      const clean = raw.trim().replace(/^#+/, '').toLowerCase().replace(/[^a-z0-9_-]/g, '');
+      if (!clean) return;
+      if (!Array.isArray(note.tags)) note.tags = [];
+      if (!note.tags.includes(clean)) note.tags.push(clean);
+      refreshTagsUI();
+      saveToLocalStorage();
+      if (state.currentView === 'canvas') updateCanvasFiltersUI(comp);
+    });
+    tagsContainer.appendChild(addTagBtn);
+  };
+  refreshTagsUI();
+  metaBar.appendChild(tagsContainer);
+
+  // Attach Image Button + Hidden File Input
+  const fileInput = document.createElement('input');
+  fileInput.type = 'file';
+  fileInput.accept = 'image/*';
+  fileInput.style.display = 'none';
+
+  const attachBtn = document.createElement('button');
+  attachBtn.type = 'button';
+  attachBtn.className = 'add-tag-btn';
+  attachBtn.style.marginLeft = 'auto';
+  attachBtn.title = 'Attach Image (or press Ctrl+V to paste screenshot)';
+  attachBtn.textContent = '🖼 Image';
+  attachBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    fileInput.click();
+  });
+  metaBar.appendChild(attachBtn);
+  metaBar.appendChild(fileInput);
+
+  div.appendChild(metaBar);
+
+  // --- Image Attachments Thumbnail Strip ---
+  const attachmentsStrip = document.createElement('div');
+  attachmentsStrip.className = 'note-attachments-strip';
+
+  let canvasElRef = null;
+  const refreshAttachmentsUI = () => {
+    if (!Array.isArray(note.attachments) || note.attachments.length === 0) {
+      attachmentsStrip.style.display = 'none';
+      attachmentsStrip.innerHTML = '';
+      return;
+    }
+    attachmentsStrip.style.display = 'flex';
+    attachmentsStrip.innerHTML = '';
+    note.attachments.forEach((att, idx) => {
+      const item = document.createElement('div');
+      item.className = 'note-attachment-item';
+      item.title = 'Click to view image in new tab';
+      const img = document.createElement('img');
+      img.src = att.dataUrl;
+      img.alt = att.name || 'Attachment';
+      item.appendChild(img);
+
+      const rmBtn = document.createElement('button');
+      rmBtn.type = 'button';
+      rmBtn.className = 'note-attachment-remove';
+      rmBtn.innerHTML = '&times;';
+      rmBtn.title = 'Remove attachment';
+      rmBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        note.attachments.splice(idx, 1);
+        note._bgImgObj = null;
+        refreshAttachmentsUI();
+        if (canvasElRef && note.activeTab === 'sketch') redrawVectorCanvas(canvasElRef, note);
+        saveToLocalStorage();
+      });
+      item.appendChild(rmBtn);
+
+      item.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const win = window.open();
+        if (win) {
+          win.document.write(`<body style="margin:0;background:#0d1117;display:flex;align-items:center;justify-content:center;min-height:100vh;"><img src="${att.dataUrl}" style="max-width:98vw;max-height:98vh;object-fit:contain;"/></body>`);
+        }
+      });
+      attachmentsStrip.appendChild(item);
+    });
+  };
+  refreshAttachmentsUI();
+  div.appendChild(attachmentsStrip);
+
+  const handleAddImageBlob = async (blob, name = 'image.jpg') => {
+    try {
+      const dataUrl = await compressImageToDataURL(blob);
+      if (!Array.isArray(note.attachments)) note.attachments = [];
+      note.attachments.push({
+        id: 'att-' + Date.now() + '-' + Math.random().toString(36).slice(2, 5),
+        name,
+        dataUrl
+      });
+      note._bgImgObj = null;
+      refreshAttachmentsUI();
+      if (canvasElRef && note.activeTab === 'sketch') redrawVectorCanvas(canvasElRef, note);
+      saveToLocalStorage();
+    } catch (err) {
+      console.error('Image attachment failed:', err);
+    }
+  };
+
+  fileInput.addEventListener('change', (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (file) {
+      handleAddImageBlob(file, file.name);
+      fileInput.value = '';
+    }
+  });
+
+  // Clipboard Paste (Ctrl+V) image support inside note card
+  div.addEventListener('paste', (e) => {
+    if (!e.clipboardData || !e.clipboardData.items) return;
+    for (const item of e.clipboardData.items) {
+      if (item.type && item.type.startsWith('image/')) {
+        const blob = item.getAsFile();
+        if (blob) {
+          e.preventDefault();
+          handleAddImageBlob(blob, 'pasted-image.jpg');
+          break;
+        }
+      }
+    }
+  });
   
   // Note Body
   const body = document.createElement('div');
@@ -3989,7 +5056,7 @@ function buildNoteEditorBody(note, div, isModal = false, computed = null) {
   textarea.className = 'note-textarea';
   textarea.value = note.content;
   textarea.spellcheck = false;
-  textarea.placeholder = 'Type notes, code, or markdown here...';
+  textarea.placeholder = 'Type notes, code, or markdown here... (Use - [ ] for checklists, #tag for tags)';
   editorContainer.appendChild(textarea);
 
   // Markdown Rendered Preview Pane
@@ -4027,7 +5094,21 @@ function buildNoteEditorBody(note, div, isModal = false, computed = null) {
         textarea.style.color = resolveNoteTextColor(note.fontColor);
       }
     }
+    refreshChecklistBadge();
+    refreshTagsUI();
   };
+
+  // Interactive checklist clicking inside View MD preview pane
+  mdPreviewPane.addEventListener('change', (e) => {
+    const cb = e.target.closest('.md-task-checkbox');
+    if (cb) {
+      e.stopPropagation();
+      const lineIdx = parseInt(cb.dataset.lineIndex, 10);
+      toggleNoteChecklistItem(note, lineIdx);
+      textarea.value = note.content;
+      syncTextAndHighlight();
+    }
+  });
 
   textarea.addEventListener('input', (e) => {
     note.content = e.target.value;
@@ -4143,6 +5224,7 @@ function buildNoteEditorBody(note, div, isModal = false, computed = null) {
   const toolsToShow = isModal ? [...baseTools, ...modalExtraTools] : baseTools;
   const canvasEl = document.createElement('canvas');
   canvasEl.className = 'sketch-canvas';
+  canvasElRef = canvasEl;
 
   const updateCanvasToolCursor = () => {
     canvasEl.classList.remove('tool-pan', 'tool-eraser');
@@ -4211,7 +5293,7 @@ function buildNoteEditorBody(note, div, isModal = false, computed = null) {
   });
   sketchToolbar.appendChild(sizeSelect);
 
-  // Undo / Redo / Zoom controls
+  // Undo / Redo / Export PNG / Zoom controls
   const historyGroup = document.createElement('div');
   historyGroup.className = 'toolbar-group';
   historyGroup.style.marginLeft = 'auto';
@@ -4244,6 +5326,18 @@ function buildNoteEditorBody(note, div, isModal = false, computed = null) {
     });
     historyGroup.appendChild(redoBtn);
   }
+
+  const exportPngBtn = document.createElement('button');
+  exportPngBtn.className = 'tool-btn';
+  exportPngBtn.title = 'Export Sketch as PNG Image';
+  exportPngBtn.textContent = 'PNG';
+  exportPngBtn.style.fontSize = '10px';
+  exportPngBtn.style.padding = '2px 5px';
+  exportPngBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    exportNoteSketchToPNG(note, canvasEl);
+  });
+  historyGroup.appendChild(exportPngBtn);
 
   // Zoom Reset Badge (click to reset pan & zoom to 100%)
   const zoomBadge = document.createElement('span');
@@ -4364,13 +5458,173 @@ function closeNoteEditorModal() {
 
 document.getElementById('close-editor-modal-btn').addEventListener('click', closeNoteEditorModal);
 
+// --- Global Search & Jump-to-Note Command Palette (Ctrl+K) ---
+function initGlobalSearchModal() {
+  const modal = document.getElementById('global-search-modal');
+  const input = document.getElementById('global-search-input');
+  const closeBtn = document.getElementById('close-search-modal-btn');
+  if (!modal || !input) return;
+
+  const closeSearch = () => modal.classList.add('hidden');
+  if (closeBtn) closeBtn.addEventListener('click', closeSearch);
+  modal.addEventListener('click', (e) => {
+    if (e.target === modal) closeSearch();
+  });
+
+  input.addEventListener('input', () => {
+    renderGlobalSearchResults(input.value);
+  });
+
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      const firstItem = document.querySelector('#global-search-results .search-result-item');
+      if (firstItem) firstItem.click();
+    }
+  });
+}
+
+function openGlobalSearchModal() {
+  const modal = document.getElementById('global-search-modal');
+  const input = document.getElementById('global-search-input');
+  if (!modal || !input) return;
+  modal.classList.remove('hidden');
+  input.value = '';
+  renderGlobalSearchResults('');
+  setTimeout(() => input.focus(), 30);
+}
+
+function renderGlobalSearchResults(rawQuery) {
+  const container = document.getElementById('global-search-results');
+  if (!container) return;
+  container.innerHTML = '';
+
+  const q = (rawQuery || '').trim().toLowerCase();
+  const matches = [];
+
+  state.flows.forEach(flow => {
+    const computed = computeSprintsAndMembership(flow);
+    (flow.notes || []).forEach(note => {
+      const tags = getNoteTags(note);
+      const hay = `${note.title || ''} ${note.content || ''} ${tags.map(t => '#' + t).join(' ')} ${note.priority || ''}`.toLowerCase();
+      if (!q || hay.includes(q)) {
+        const placement = getNoteCurrentPlacement(note, computed);
+        let placementLabel = 'Backlog';
+        if (placement === 'archive') placementLabel = 'Archive';
+        else if (placement.startsWith('sprint-')) {
+          const sp = computed.sprints.find(s => `sprint-${s.id}` === placement);
+          placementLabel = sp ? `Sprint: ${sp.name}` : 'Sprint';
+        }
+        matches.push({ flow, note, placement, placementLabel, tags });
+      }
+    });
+  });
+
+  if (matches.length === 0) {
+    container.innerHTML = '<div style="padding: 16px; text-align: center; color: var(--text-muted); font-size: 13px;">No matching notes found across your Flows.</div>';
+    return;
+  }
+
+  matches.slice(0, 40).forEach(({ flow, note, placement, placementLabel, tags }) => {
+    const item = document.createElement('div');
+    item.className = 'search-result-item';
+
+    const top = document.createElement('div');
+    top.className = 'search-result-top';
+
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'search-result-title';
+    titleSpan.textContent = note.title || 'Untitled';
+    top.appendChild(titleSpan);
+
+    const pathSpan = document.createElement('span');
+    pathSpan.className = 'search-result-path';
+    pathSpan.textContent = `${flow.name} • ${placementLabel} • ${note.status}`;
+    top.appendChild(pathSpan);
+
+    item.appendChild(top);
+
+    const snippet = document.createElement('div');
+    snippet.className = 'search-result-snippet';
+    const textSnippet = (note.content || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    snippet.textContent = textSnippet || (note.activeTab === 'sketch' ? '[Vector Sketch]' : 'Empty note');
+    item.appendChild(snippet);
+
+    item.addEventListener('click', () => {
+      document.getElementById('global-search-modal').classList.add('hidden');
+      jumpToNoteFromSearch(flow.id, note.id, placement);
+    });
+
+    container.appendChild(item);
+  });
+}
+
+function jumpToNoteFromSearch(flowId, noteId, placement) {
+  state.activeFlowId = flowId;
+  // Reset restrictive filters so target note is guaranteed visible
+  state.canvasPriorityFilter = 'all';
+  state.canvasTagFilter = 'all';
+  state.canvasGroupFilter = 'all';
+  state.canvasStatusFilter = 'all';
+  state.kanbanPriorityFilter = 'all';
+  state.kanbanTagFilter = 'all';
+
+  if (state.currentView === 'canvas') {
+    if (placement === 'archive') state.canvasSubView = 'archive';
+    else if (placement === 'backlog') state.canvasSubView = 'backlog';
+    else state.canvasSubView = 'sprints';
+
+    const flow = getActiveFlow();
+    const note = flow.notes.find(n => n.id === noteId);
+    if (note) {
+      const rect = canvasContainer.getBoundingClientRect();
+      state.zoom = 1;
+      state.panX = Math.round(rect.width / 2 - (note.x + (note.width || 300) / 2));
+      state.panY = Math.round(rect.height / 2 - (note.y + (note.height || 260) / 2));
+    }
+    saveToLocalStorage();
+    renderApp();
+    setTimeout(() => {
+      const cardEl = document.querySelector(`.note-node[data-id="${noteId}"]`);
+      if (cardEl) {
+        cardEl.classList.add('search-pulse');
+        setTimeout(() => cardEl.classList.remove('search-pulse'), 1800);
+      }
+    }, 60);
+  } else {
+    state.kanbanActiveView = placement || 'backlog';
+    saveToLocalStorage();
+    renderApp();
+    setTimeout(() => {
+      const cardEl = document.querySelector(`.kanban-card[data-id="${noteId}"]`);
+      if (cardEl) {
+        cardEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        cardEl.classList.add('search-pulse');
+        setTimeout(() => cardEl.classList.remove('search-pulse'), 1800);
+      }
+    }, 60);
+  }
+}
+
 document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    openGlobalSearchModal();
+    return;
+  }
   if (e.key === 'Escape') {
     closeNoteEditorModal();
     const sprintModal = document.getElementById('create-sprint-modal');
     if (sprintModal && !sprintModal.classList.contains('hidden')) {
       editingSprintId = null;
       sprintModal.classList.add('hidden');
+    }
+    const searchModal = document.getElementById('global-search-modal');
+    if (searchModal && !searchModal.classList.contains('hidden')) {
+      searchModal.classList.add('hidden');
+    }
+    const connModal = document.getElementById('connection-edit-modal');
+    if (connModal && !connModal.classList.contains('hidden')) {
+      connModal.classList.add('hidden');
     }
   }
 });
