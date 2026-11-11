@@ -3,7 +3,11 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>FlowNotes - Canvas & Kanban Organizer</title>
+  <!-- Android (Capacitor) injects its bridge as inline script, so inline scripts stay allowed here;
+       the desktop build gets a strict script-src from tauri.conf.json. connect-src/img-src still
+       stop injected code from sending tokens anywhere except Google. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://www.googleapis.com https://oauth2.googleapis.com ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; form-action 'none'">
+  <title>SNotes - Canvas & Kanban Organizer</title>
   <link rel="stylesheet" href="styles.css">
   <link rel="manifest" href="manifest.json">
   <meta name="theme-color" content="#58a6ff">
@@ -167,6 +171,30 @@
             </svg>
             Export Flow (.md)
           </button>
+        </div>
+      </div>
+
+      <div class="sidebar-divider"></div>
+
+      <div class="sidebar-backup-section">
+        <span class="sidebar-subtitle">History &amp; Trash</span>
+        <div class="sidebar-backup-actions">
+          <button id="undo-btn" class="btn btn-sm" type="button" title="Undo last change (Ctrl+Z)" disabled>↶ Undo</button>
+          <button id="redo-btn" class="btn btn-sm" type="button" title="Redo (Ctrl+Shift+Z)" disabled>↷ Redo</button>
+          <button id="open-trash-btn" class="btn btn-sm" type="button" title="Deleted notes (kept for 30 days)">🗑 Trash <span id="trash-count" class="trash-count-badge"></span></button>
+        </div>
+      </div>
+
+      <div class="sidebar-divider"></div>
+
+      <div class="sidebar-backup-section">
+        <span class="sidebar-subtitle">Due-date Reminders</span>
+        <div class="reminders-row">
+          <label class="reminders-toggle">
+            <input type="checkbox" id="reminders-enabled">
+            <span>Notify on due date at</span>
+          </label>
+          <select id="reminders-hour" class="mini-select" aria-label="Reminder time"></select>
         </div>
       </div>
 
@@ -558,18 +586,18 @@
     </div>
   </div>
 
+  <!-- Trash (deleted notes, kept 30 days) -->
+  <div id="trash-modal" class="modal-overlay hidden">
+    <div class="modal-content glass trash-modal-content">
+      <h3 id="trash-modal-title">Trash</h3>
+      <div id="trash-list" class="trash-list"></div>
+      <div class="modal-footer" style="justify-content: space-between;">
+        <button id="trash-empty-btn" class="btn btn-danger" type="button">Empty Trash</button>
+        <button id="trash-close-btn" class="btn" type="button">Close</button>
+      </div>
+    </div>
+  </div>
+
   <script type="module" src="app.js"></script>
-  <script>
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.getRegistrations().then(regs => {
-        regs.forEach(reg => reg.unregister());
-      }).catch(() => {});
-    }
-    if ('caches' in window) {
-      caches.keys().then(keys => {
-        keys.forEach(k => caches.delete(k));
-      }).catch(() => {});
-    }
-  </script>
 </body>
 </html>

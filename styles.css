@@ -2291,3 +2291,159 @@ select:focus {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* ===== Toasts & save-error banner ===== */
+#snotes-toast-host {
+  position: fixed;
+  left: 50%;
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 10000;
+  width: min(520px, calc(100vw - 24px));
+  pointer-events: none;
+}
+.snotes-toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-light);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color-glow);
+  border-left: 4px solid var(--color-primary);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  font-size: 13px;
+}
+.snotes-toast > span { flex: 1; overflow-wrap: anywhere; }
+.snotes-toast-success { border-left-color: var(--color-success); }
+.snotes-toast-warning { border-left-color: var(--color-warning); }
+.snotes-toast-error { border-left-color: var(--color-danger); }
+.snotes-toast-action {
+  background: transparent;
+  border: 1px solid var(--color-primary);
+  color: var(--color-primary);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.snotes-toast-close {
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 13px;
+  padding: 2px 4px;
+}
+#snotes-save-error {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 10001;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 10px 14px;
+  padding-top: calc(10px + env(safe-area-inset-top, 0px));
+  background: var(--color-danger);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+}
+#snotes-save-error button {
+  background: #fff;
+  color: #b42318;
+  border: none;
+  border-radius: 6px;
+  padding: 5px 10px;
+  font: inherit;
+  cursor: pointer;
+}
+
+/* ===== Trash ===== */
+.trash-modal-content { width: min(560px, calc(100vw - 24px)); }
+.trash-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 55vh;
+  overflow-y: auto;
+  margin: 12px 0;
+}
+.trash-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+}
+.trash-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.trash-info strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trash-info span { font-size: 12px; color: var(--text-secondary); }
+.trash-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.trash-empty { color: var(--text-secondary); font-style: italic; }
+.trash-count-badge:not(:empty) {
+  display: inline-block;
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--color-danger);
+  color: #fff;
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+}
+.btn:disabled { opacity: 0.45; cursor: default; }
+
+/* ===== Reminders ===== */
+.reminders-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.reminders-toggle { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-secondary); cursor: pointer; }
+
+/* ===== Wiki links & backlinks ===== */
+.wiki-link {
+  color: var(--color-primary);
+  text-decoration: none;
+  border-bottom: 1px dashed var(--color-primary);
+}
+.note-backlinks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.backlink-chip {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-color);
+  color: var(--color-primary);
+  border-radius: 10px;
+  padding: 1px 8px;
+  font: inherit;
+  cursor: pointer;
+}
+
+/* ===== In-app attachment viewer ===== */
+.attachment-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 10002;
+  background: rgba(0, 0, 0, 0.85);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: zoom-out;
+}
+.attachment-viewer img { max-width: 96vw; max-height: 96vh; object-fit: contain; }

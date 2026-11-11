@@ -9,7 +9,9 @@ fn clear_stale_webkit_caches() {
     let data_home = std::env::var("XDG_DATA_HOME")
       .unwrap_or_else(|_| format!("{}/.local/share", home));
     let app_data = std::path::PathBuf::from(data_home).join("com.flownotes.app");
-    for dir in ["CacheStorage", "WebKitCache", "storage"] {
+    // Only HTTP/CacheStorage caches. Never delete "storage": recent WebKitGTK keeps
+    // localStorage and IndexedDB there, so removing it wiped all notes on every launch.
+    for dir in ["CacheStorage", "WebKitCache"] {
       let _ = std::fs::remove_dir_all(app_data.join(dir));
     }
   }
