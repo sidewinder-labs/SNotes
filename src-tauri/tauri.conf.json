@@ -1,14 +1,16 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "SNotes",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "identifier": "com.flownotes.app",
   "build": {
     "beforeBuildCommand": "mkdir -p dist && cp index.html app.js styles.css sw.js manifest.json logo.svg dist/",
     "frontendDist": "../dist"
   },
   "app": {
-    "security": { "csp": null },
+    "security": {
+      "csp": "default-src 'self' ipc: http://ipc.localhost; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' ipc: http://ipc.localhost https://www.googleapis.com https://oauth2.googleapis.com; object-src 'none'; base-uri 'self'"
+    },
     "windows": [
       {
         "title": "SNotes",

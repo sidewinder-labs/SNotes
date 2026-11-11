@@ -33,7 +33,9 @@ let state = {
   panY: window.innerHeight / 2 - 250,
   zoom: 1.0,
   sidebarOpen: false,
-  theme: 'dark'
+  theme: 'dark',
+  deletedFlowIds: {},
+  reminders: { enabled: false, hour: 9 }
 };
 
 // Curated pastel/dark colors for note backgrounds
@@ -80,33 +82,601 @@ let selectedNoteIds = new Set();
 // Sprint modal editing state (null = creating new sprint, string = editing existing sprint id)
 let editingSprintId = null;
 
-// --- Persistence ---
+// --- Utilities ---
+function genId(prefix = 'id') {
+  let rnd = '';
+  if (window.crypto && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(6);
+    crypto.getRandomValues(bytes);
+    rnd = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+  } else {
+    rnd = Math.random().toString(16).slice(2, 14);
+  }
+  return `${prefix}-${Date.now().toString(36)}-${rnd}`;
+}
+
+// Local calendar date (YYYY-MM-DD). toISOString() would give the UTC date instead.
+function todayLocalISO(d = new Date()) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,160}$/;
+const SAFE_COLOR_RE = /^(#[0-9a-fA-F]{3,8}|(?:rgb|rgba|hsl|hsla)\(\s*[0-9.,%\s-]+\))$/;
+const SAFE_IMAGE_DATA_URL_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=]+$/;
+const NOTE_STATUSES = ['open', 'in-progress', 'completed'];
+const NOTE_PRIORITIES = ['none', 'low', 'medium', 'high', 'critical'];
+const CONN_STYLES = ['solid', 'dashed', 'animated'];
+const CODE_CONTENT_TYPES = ['python', 'sql', 'bash', 'typescript'];
+
+function safeColor(c, fallback) {
+  return (typeof c === 'string' && SAFE_COLOR_RE.test(c.trim())) ? c.trim() : fallback;
+}
+function finiteOr(v, fallback) {
+  return (typeof v === 'number' && Number.isFinite(v)) ? v : fallback;
+}
+
+// --- Toasts & Save-Error Banner ---
+function getToastHost() {
+  let host = document.getElementById('snotes-toast-host');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'snotes-toast-host';
+    host.setAttribute('role', 'status');
+    host.setAttribute('aria-live', 'polite');
+    document.body.appendChild(host);
+  }
+  return host;
+}
+
+function showToast(message, { type = 'info', actionLabel = '', onAction = null, duration = 5000 } = {}) {
+  const host = getToastHost();
+  const toast = document.createElement('div');
+  toast.className = `snotes-toast snotes-toast-${type}`;
+  const text = document.createElement('span');
+  text.textContent = message;
+  toast.appendChild(text);
+  let timer = null;
+  const dismiss = () => {
+    if (timer) clearTimeout(timer);
+    toast.remove();
+  };
+  if (actionLabel && typeof onAction === 'function') {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'snotes-toast-action';
+    btn.textContent = actionLabel;
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      dismiss();
+      onAction();
+    });
+    toast.appendChild(btn);
+  }
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'snotes-toast-close';
+  closeBtn.setAttribute('aria-label', 'Dismiss');
+  closeBtn.textContent = '✕';
+  closeBtn.addEventListener('click', (e) => { e.stopPropagation(); dismiss(); });
+  toast.appendChild(closeBtn);
+  host.appendChild(toast);
+  if (duration > 0) timer = setTimeout(dismiss, duration);
+  return dismiss;
+}
+
+function setSaveErrorBanner(message) {
+  let banner = document.getElementById('snotes-save-error');
+  if (!message) {
+    if (banner) banner.remove();
+    return;
+  }
+  if (!banner) {
+    banner = document.createElement('div');
+    banner.id = 'snotes-save-error';
+    banner.setAttribute('role', 'alert');
+    const text = document.createElement('span');
+    text.className = 'snotes-save-error-text';
+    banner.appendChild(text);
+    const exportBtn = document.createElement('button');
+    exportBtn.type = 'button';
+    exportBtn.textContent = 'Export backup now';
+    exportBtn.addEventListener('click', () => exportWorkspaceJSON());
+    banner.appendChild(exportBtn);
+    document.body.appendChild(banner);
+  }
+  banner.querySelector('.snotes-save-error-text').textContent = message;
+}
+
+// --- Normalization (applied to everything loaded, imported or pulled) ---
+function normalizeNote(raw, idRemap) {
+  const src = (raw && typeof raw === 'object') ? raw : {};
+  const note = Object.assign({}, src);
+  const oldId = src.id;
+  note.id = (typeof oldId === 'string' && SAFE_ID_RE.test(oldId)) ? oldId : genId('note');
+  if (idRemap && oldId !== undefined && oldId !== note.id) idRemap[String(oldId)] = note.id;
+
+  note.title = typeof src.title === 'string' ? src.title : 'Untitled';
+  note.content = typeof src.content === 'string' ? src.content : '';
+  note.contentType = CONTENT_TYPES.some(ct => ct.value === src.contentType) ? src.contentType : 'text';
+  note.mdViewMode = src.mdViewMode === 'preview' ? 'preview' : 'edit';
+  note.bgColor = safeColor(src.bgColor, STICKY_COLORS[1].bg);
+  note.fontColor = safeColor(src.fontColor, '#f0f6fc');
+  note.fontSize = (typeof src.fontSize === 'string' && /^\d{1,2}px$/.test(src.fontSize)) ? src.fontSize : '14px';
+  note.status = NOTE_STATUSES.includes(src.status) ? src.status : 'open';
+  note.priority = NOTE_PRIORITIES.includes(src.priority) ? src.priority : 'none';
+  note.dueDate = (typeof src.dueDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(src.dueDate)) ? src.dueDate : '';
+  note.tags = Array.isArray(src.tags)
+    ? src.tags.map(t => String(t || '').trim().replace(/^#+/, '').toLowerCase().replace(/[^a-z0-9_-]/g, '')).filter(Boolean)
+    : [];
+  note.attachments = Array.isArray(src.attachments)
+    ? src.attachments
+      .filter(a => a && typeof a.dataUrl === 'string' && SAFE_IMAGE_DATA_URL_RE.test(a.dataUrl))
+      .map(a => Object.assign({}, a, { name: typeof a.name === 'string' ? a.name : 'Attachment' }))
+    : [];
+  note.width = finiteOr(src.width, 300);
+  note.height = finiteOr(src.height, 340);
+  note.x = finiteOr(src.x, 100);
+  note.y = finiteOr(src.y, 100);
+  note.collapsed = Boolean(src.collapsed);
+  const drawing = (src.drawing && typeof src.drawing === 'object') ? src.drawing : {};
+  note.drawing = {
+    strokes: Array.isArray(drawing.strokes)
+      ? drawing.strokes.filter(s => s && Array.isArray(s.points)).map(s => Object.assign({}, s, {
+        color: safeColor(s.color, '#f0f6fc'),
+        points: s.points.filter(p => p && Number.isFinite(p.x) && Number.isFinite(p.y))
+      }))
+      : [],
+    zoom: finiteOr(drawing.zoom, 1),
+    panX: finiteOr(drawing.panX, 0),
+    panY: finiteOr(drawing.panY, 0)
+  };
+  if (note.brushColor !== undefined) note.brushColor = safeColor(note.brushColor, '#f0f6fc');
+  note.activeTab = src.activeTab === 'sketch' ? 'sketch' : 'text';
+  if (src.updatedAt !== undefined) note.updatedAt = finiteOr(src.updatedAt, 0);
+  if (src.deletedAt !== undefined) note.deletedAt = finiteOr(src.deletedAt, Date.now());
+  Object.keys(note).forEach(k => { if (k.startsWith('_')) delete note[k]; });
+  return note;
+}
+
+function normalizeFlow(raw, idx) {
+  const src = (raw && typeof raw === 'object') ? raw : {};
+  const idRemap = {};
+  const flow = Object.assign({}, src);
+  flow.id = (typeof src.id === 'string' && SAFE_ID_RE.test(src.id)) ? src.id : genId('flow');
+  flow.name = typeof src.name === 'string' && src.name.trim() ? src.name : `Workspace ${idx + 1}`;
+
+  const seen = new Set();
+  const dedupe = (n) => {
+    if (seen.has(n.id)) {
+      const fresh = genId('note');
+      idRemap[n.id] = fresh;
+      n.id = fresh;
+    }
+    seen.add(n.id);
+    return n;
+  };
+  flow.notes = (Array.isArray(src.notes) ? src.notes : []).map(n => dedupe(normalizeNote(n, idRemap)));
+  flow.trash = (Array.isArray(src.trash) ? src.trash : []).map(n => {
+    const t = dedupe(normalizeNote(n, idRemap));
+    if (!t.deletedAt) t.deletedAt = Date.now();
+    if (n && n.trashMeta && typeof n.trashMeta === 'object') t.trashMeta = n.trashMeta;
+    return t;
+  });
+  const remap = (id) => idRemap[id] || id;
+  flow.connections = (Array.isArray(src.connections) ? src.connections : [])
+    .filter(c => c && typeof c.from === 'string' && typeof c.to === 'string')
+    .map(c => ({
+      id: (typeof c.id === 'string' && SAFE_ID_RE.test(c.id)) ? c.id : genId('conn'),
+      from: remap(c.from),
+      to: remap(c.to),
+      label: typeof c.label === 'string' ? c.label : '',
+      style: CONN_STYLES.includes(c.style) ? c.style : 'solid',
+      color: safeColor(c.color, '#58a6ff')
+    }))
+    .filter(c => seen.has(c.from) && seen.has(c.to));
+  flow.sprints = (Array.isArray(src.sprints) ? src.sprints : [])
+    .filter(s => s && typeof s === 'object')
+    .map(s => Object.assign({}, s, {
+      id: (typeof s.id === 'string' && SAFE_ID_RE.test(s.id)) ? s.id : genId('sprint'),
+      name: typeof s.name === 'string' ? s.name : 'Sprint',
+      category: typeof s.category === 'string' ? s.category : 'General',
+      explicitNoteIds: Array.isArray(s.explicitNoteIds) ? s.explicitNoteIds.map(id => remap(String(id))) : []
+    }));
+  flow.purgedIds = {};
+  if (src.purgedIds && typeof src.purgedIds === 'object') {
+    Object.entries(src.purgedIds).forEach(([id, ts]) => {
+      if (SAFE_ID_RE.test(id) && Number.isFinite(ts)) flow.purgedIds[id] = ts;
+    });
+  }
+  if (src.metaUpdatedAt !== undefined) flow.metaUpdatedAt = finiteOr(src.metaUpdatedAt, 0);
+  return flow;
+}
+
+function normalizeFlows(flows) {
+  const seen = new Set();
+  return (Array.isArray(flows) ? flows : []).map((f, i) => {
+    const flow = normalizeFlow(f, i);
+    if (seen.has(flow.id)) flow.id = genId('flow');
+    seen.add(flow.id);
+    return flow;
+  });
+}
+
+function normalizeTombstones(obj) {
+  const out = {};
+  if (obj && typeof obj === 'object') {
+    Object.entries(obj).forEach(([id, ts]) => {
+      if (SAFE_ID_RE.test(id) && Number.isFinite(ts)) out[id] = ts;
+    });
+  }
+  return out;
+}
+
+// --- Change Tracking (per-note updatedAt, tombstones) & Undo/Redo History ---
+// Each note's JSON is cached; unchanged notes reuse the same string, so history
+// snapshots share memory and only changed notes get a new updatedAt stamp.
+const TRASH_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const TOMBSTONE_RETENTION_MS = 120 * 24 * 60 * 60 * 1000;
+const HISTORY_LIMIT = 60;
+const HISTORY_COALESCE_MS = 1200;
+
+const noteJsonCache = new Map(); // `${flowId}|${noteId}` -> { h, full }
+const knownNoteIds = new Map();  // flowId -> Set(noteIds in notes + trash)
+let knownFlowIds = new Set();
+const undoStack = [];
+const redoStack = [];
+let currentSnapshot = null;
+let lastHistoryChangeAt = 0;
+let suppressHistoryPush = false;
+
+function jsonWithoutRuntimeFields(obj, dropUpdatedAt) {
+  return JSON.stringify(obj, (k, v) => {
+    if (k && k.charCodeAt(0) === 95) return undefined; // keys starting with "_"
+    if (dropUpdatedAt && k === 'updatedAt') return undefined;
+    return v;
+  });
+}
+
+function flowMetaJSON(flow) {
+  return jsonWithoutRuntimeFields(Object.assign({}, flow, { notes: undefined }), false);
+}
+
+function flowMetaHash(flow) {
+  return jsonWithoutRuntimeFields({ name: flow.name, connections: flow.connections, sprints: flow.sprints }, false);
+}
+const flowMetaHashCache = new Map();
+
+// Stamps updatedAt / tombstones and returns a snapshot of the flows.
+function trackChanges(stamp = true) {
+  const now = Date.now();
+  const snapshotFlows = [];
+  const currentFlowIds = new Set();
+  let noteCount = 0;
+  let connCount = 0;
+  let trashCount = 0;
+
+  state.flows.forEach(flow => {
+    currentFlowIds.add(flow.id);
+    if (!Array.isArray(flow.notes)) flow.notes = [];
+    if (!Array.isArray(flow.trash)) flow.trash = [];
+    if (!Array.isArray(flow.connections)) flow.connections = [];
+    if (!Array.isArray(flow.sprints)) flow.sprints = [];
+    if (!flow.purgedIds || typeof flow.purgedIds !== 'object') flow.purgedIds = {};
+
+    const presentIds = new Set();
+    const noteStrings = flow.notes.map(note => {
+      presentIds.add(note.id);
+      const key = `${flow.id}|${note.id}`;
+      const h = jsonWithoutRuntimeFields(note, true);
+      const cached = noteJsonCache.get(key);
+      if (cached && cached.h === h) return cached.full;
+      if (stamp && (cached || !note.updatedAt)) note.updatedAt = now;
+      if (flow.purgedIds[note.id] && stamp) delete flow.purgedIds[note.id];
+      const full = jsonWithoutRuntimeFields(note, false);
+      noteJsonCache.set(key, { h, full });
+      return full;
+    });
+    flow.trash.forEach(t => presentIds.add(t.id));
+
+    const known = knownNoteIds.get(flow.id);
+    if (known && stamp) {
+      known.forEach(id => {
+        if (!presentIds.has(id)) {
+          flow.purgedIds[id] = now;
+          noteJsonCache.delete(`${flow.id}|${id}`);
+        }
+      });
+    }
+    knownNoteIds.set(flow.id, presentIds);
+
+    const mh = flowMetaHash(flow);
+    const prevMh = flowMetaHashCache.get(flow.id);
+    if (stamp && prevMh !== mh && (prevMh !== undefined || !flow.metaUpdatedAt)) flow.metaUpdatedAt = now;
+    flowMetaHashCache.set(flow.id, mh);
+
+    noteCount += flow.notes.length;
+    connCount += flow.connections.length;
+    trashCount += flow.trash.length;
+    snapshotFlows.push({ meta: flowMetaJSON(flow), notes: noteStrings });
+  });
+
+  if (!state.deletedFlowIds || typeof state.deletedFlowIds !== 'object') state.deletedFlowIds = {};
+  if (stamp) {
+    knownFlowIds.forEach(id => {
+      if (!currentFlowIds.has(id)) {
+        state.deletedFlowIds[id] = now;
+        knownNoteIds.delete(id);
+        flowMetaHashCache.delete(id);
+      }
+    });
+    currentFlowIds.forEach(id => { delete state.deletedFlowIds[id]; });
+  }
+  knownFlowIds = currentFlowIds;
+
+  return {
+    flows: snapshotFlows,
+    activeFlowId: state.activeFlowId,
+    counts: `${state.flows.length}/${noteCount}/${connCount}/${trashCount}`
+  };
+}
+
+function snapshotsEqual(a, b) {
+  if (!a || !b || a.flows.length !== b.flows.length) return false;
+  for (let i = 0; i < a.flows.length; i++) {
+    const fa = a.flows[i];
+    const fb = b.flows[i];
+    if (fa.meta !== fb.meta || fa.notes.length !== fb.notes.length) return false;
+    for (let j = 0; j < fa.notes.length; j++) {
+      if (fa.notes[j] !== fb.notes[j]) return false;
+    }
+  }
+  return true;
+}
+
+function recordHistory(snapshot) {
+  if (!currentSnapshot) {
+    currentSnapshot = snapshot;
+    return;
+  }
+  if (snapshotsEqual(currentSnapshot, snapshot)) {
+    currentSnapshot = snapshot;
+    return;
+  }
+  if (!suppressHistoryPush) {
+    const now = Date.now();
+    const structural = currentSnapshot.counts !== snapshot.counts;
+    if (structural || now - lastHistoryChangeAt > HISTORY_COALESCE_MS || undoStack.length === 0) {
+      undoStack.push(currentSnapshot);
+      if (undoStack.length > HISTORY_LIMIT) undoStack.shift();
+    }
+    lastHistoryChangeAt = now;
+    redoStack.length = 0;
+  }
+  currentSnapshot = snapshot;
+  updateHistoryButtons();
+}
+
+function serializeStateForStorage(snapshot) {
+  const flowsJSON = '[' + snapshot.flows.map(f => {
+    const meta = f.meta;
+    const notesPart = '"notes":[' + f.notes.join(',') + ']';
+    return meta === '{}' ? `{${notesPart}}` : `{${notesPart},${meta.slice(1)}`;
+  }).join(',') + ']';
+  const rest = JSON.stringify({
+    activeFlowId: state.activeFlowId,
+    deletedFlowIds: state.deletedFlowIds || {},
+    currentView: state.currentView,
+    canvasSubView: state.canvasSubView,
+    canvasGroupFilter: state.canvasGroupFilter,
+    canvasStatusFilter: state.canvasStatusFilter,
+    canvasPriorityFilter: state.canvasPriorityFilter,
+    canvasTagFilter: state.canvasTagFilter,
+    kanbanActiveView: state.kanbanActiveView,
+    kanbanPriorityFilter: state.kanbanPriorityFilter,
+    kanbanTagFilter: state.kanbanTagFilter,
+    panX: state.panX,
+    panY: state.panY,
+    zoom: state.zoom,
+    sidebarOpen: state.sidebarOpen,
+    theme: state.theme || 'dark',
+    reminders: state.reminders
+  });
+  return `{"flows":${flowsJSON},${rest.slice(1)}`;
+}
+
+function restoreSnapshot(snapshot) {
+  const prevIdsByFlow = new Map();
+  state.flows.forEach(f => {
+    prevIdsByFlow.set(f.id, new Set([...(f.notes || []), ...(f.trash || [])].map(n => n.id)));
+  });
+  const now = Date.now();
+  state.flows = snapshot.flows.map(f => {
+    const flow = JSON.parse(f.meta);
+    flow.notes = f.notes.map(s => JSON.parse(s));
+    if (!flow.purgedIds) flow.purgedIds = {};
+    // Notes that reappear through undo/redo must beat any tombstone during sync.
+    const prev = prevIdsByFlow.get(flow.id) || new Set();
+    flow.notes.forEach(n => {
+      if (!prev.has(n.id)) {
+        n.updatedAt = now;
+        delete flow.purgedIds[n.id];
+      }
+    });
+    (flow.trash || []).forEach(t => {
+      if (!prev.has(t.id)) {
+        t.deletedAt = now;
+        delete flow.purgedIds[t.id];
+      }
+    });
+    return flow;
+  });
+  if (snapshot.activeFlowId && state.flows.some(f => f.id === snapshot.activeFlowId)) {
+    state.activeFlowId = snapshot.activeFlowId;
+  } else if (!state.flows.some(f => f.id === state.activeFlowId) && state.flows[0]) {
+    state.activeFlowId = state.flows[0].id;
+  }
+}
+
+function afterHistoryJump() {
+  selectedNoteIds.clear();
+  const editorModal = document.getElementById('note-editor-modal');
+  if (editorModal) editorModal.classList.add('hidden');
+  populateFlowSelector();
+  renderSidebarFlows();
+  if (state.currentView === 'canvas') renderCanvas();
+  else renderKanban();
+  updateFloatingSelectBar();
+  updateHistoryButtons();
+}
+
+function undoLastChange() {
+  flushToLocalStorage();
+  if (undoStack.length === 0) {
+    showToast('Nothing to undo');
+    return;
+  }
+  redoStack.push(currentSnapshot);
+  const target = undoStack.pop();
+  restoreSnapshot(target);
+  suppressHistoryPush = true;
+  try { flushToLocalStorage(); } finally { suppressHistoryPush = false; }
+  afterHistoryJump();
+}
+
+function redoLastChange() {
+  flushToLocalStorage();
+  if (redoStack.length === 0) {
+    showToast('Nothing to redo');
+    return;
+  }
+  undoStack.push(currentSnapshot);
+  const target = redoStack.pop();
+  restoreSnapshot(target);
+  suppressHistoryPush = true;
+  try { flushToLocalStorage(); } finally { suppressHistoryPush = false; }
+  afterHistoryJump();
+}
+
+function resetHistory() {
+  undoStack.length = 0;
+  redoStack.length = 0;
+  currentSnapshot = trackChanges(false);
+  updateHistoryButtons();
+}
+
+function updateHistoryButtons() {
+  const u = document.getElementById('undo-btn');
+  const r = document.getElementById('redo-btn');
+  if (u) u.disabled = undoStack.length === 0;
+  if (r) r.disabled = redoStack.length === 0;
+  const trashBtnCount = document.getElementById('trash-count');
+  if (trashBtnCount) {
+    const flow = getActiveFlow();
+    const n = flow && Array.isArray(flow.trash) ? flow.trash.length : 0;
+    trashBtnCount.textContent = n > 0 ? String(n) : '';
+  }
+}
+
+// --- Persistence (IndexedDB primary, localStorage fallback) ---
+const STATE_STORAGE_KEY = 'flow_notes_state';
+const IDB_NAME = 'snotes';
+const IDB_STORE = 'kv';
+let idbPromise = null;
 let saveTimeout = null;
+let writeChain = Promise.resolve();
+let storageBackend = 'idb';
+let persistenceDisabled = false;
+
+function openIDB() {
+  if (!('indexedDB' in window) || !window.indexedDB) {
+    return Promise.reject(new Error('IndexedDB is not available'));
+  }
+  if (!idbPromise) {
+    idbPromise = new Promise((resolve, reject) => {
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => req.result.createObjectStore(IDB_STORE);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('IndexedDB open failed'));
+      req.onblocked = () => reject(new Error('IndexedDB open blocked'));
+    });
+    idbPromise.catch(() => { idbPromise = null; });
+  }
+  return idbPromise;
+}
+
+async function idbGet(key) {
+  const db = await openIDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, 'readonly');
+    const req = tx.objectStore(IDB_STORE).get(key);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function idbSet(key, value) {
+  const db = await openIDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, 'readwrite');
+    tx.objectStore(IDB_STORE).put(value, key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('IndexedDB write failed'));
+    tx.onabort = () => reject(tx.error || new Error('IndexedDB write aborted (storage full?)'));
+  });
+}
+
+function describeStorageError(err) {
+  const name = err && err.name ? err.name : '';
+  if (name === 'QuotaExceededError' || /quota/i.test(String(err && err.message))) {
+    return 'Storage is full — your latest changes are NOT saved. Remove large images or export a backup.';
+  }
+  return `Saving failed (${(err && err.message) || name || 'unknown error'}) — your latest changes are NOT saved.`;
+}
+
+function writePersisted(json) {
+  if (persistenceDisabled) return Promise.resolve();
+  writeChain = writeChain.then(async () => {
+    if (storageBackend === 'idb') {
+      try {
+        await idbSet(STATE_STORAGE_KEY, json);
+        setSaveErrorBanner(null);
+        return;
+      } catch (err) {
+        console.error('IndexedDB save failed, falling back to localStorage:', err);
+        storageBackend = 'local';
+      }
+    }
+    try {
+      localStorage.setItem(STATE_STORAGE_KEY, json);
+      setSaveErrorBanner(null);
+    } catch (err) {
+      console.error('Failed to save state:', err);
+      setSaveErrorBanner(describeStorageError(err));
+    }
+  });
+  return writeChain;
+}
 
 function flushToLocalStorage() {
   if (saveTimeout) {
     clearTimeout(saveTimeout);
     saveTimeout = null;
   }
+  let snapshot;
   try {
-    localStorage.setItem('flow_notes_state', JSON.stringify({
-      flows: state.flows,
-      activeFlowId: state.activeFlowId,
-      currentView: state.currentView,
-      canvasSubView: state.canvasSubView,
-      canvasGroupFilter: state.canvasGroupFilter,
-      canvasStatusFilter: state.canvasStatusFilter,
-      kanbanActiveView: state.kanbanActiveView,
-      panX: state.panX,
-      panY: state.panY,
-      zoom: state.zoom,
-      sidebarOpen: state.sidebarOpen,
-      theme: state.theme || 'dark'
-    }));
-    scheduleGoogleDriveAutoSync();
+    snapshot = trackChanges(true);
+    recordHistory(snapshot);
   } catch (err) {
-    console.error('Failed to save state to localStorage (quota exceeded or blocked):', err);
+    console.error('Change tracking failed:', err);
+    setSaveErrorBanner(`Saving failed (${err.message}) — your latest changes are NOT saved.`);
+    return;
   }
+  writePersisted(serializeStateForStorage(snapshot));
+  scheduleGoogleDriveAutoSync();
+  scheduleReminderRefresh();
 }
 
 function saveToLocalStorage(immediate = false) {
@@ -121,6 +691,12 @@ function saveToLocalStorage(immediate = false) {
 window.addEventListener('beforeunload', () => {
   if (saveTimeout) flushToLocalStorage();
 });
+window.addEventListener('pagehide', () => {
+  if (saveTimeout) flushToLocalStorage();
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden' && saveTimeout) flushToLocalStorage();
+});
 
 const LEGACY_DEMO_NOTE_TITLES = {
   'note-1': 'Design Wireframes',
@@ -131,54 +707,125 @@ const LEGACY_DEMO_NOTE_TITLES = {
 };
 const LEGACY_DEMO_CONN_IDS = new Set(['conn-1', 'conn-2', 'conn-3', 'conn-4']);
 
-function loadFromLocalStorage() {
-  const saved = localStorage.getItem('flow_notes_state');
-  if (saved) {
-    try {
-      const parsed = JSON.parse(saved);
-      let cleanedDemo = false;
-      if (Array.isArray(parsed.flows) && parsed.flows.length > 0) {
-        parsed.flows.forEach(flow => {
-          if (Array.isArray(flow.notes)) {
-            const beforeNotes = flow.notes.length;
-            flow.notes = flow.notes.filter(n => !(n && LEGACY_DEMO_NOTE_TITLES[n.id] === n.title));
-            if (flow.notes.length !== beforeNotes) cleanedDemo = true;
-          }
-          if (Array.isArray(flow.connections)) {
-            flow.connections = flow.connections.filter(c => c && !LEGACY_DEMO_CONN_IDS.has(c.id));
-          }
-          if (Array.isArray(flow.sprints)) {
-            flow.sprints = flow.sprints.filter(s => s && s.id !== 'sprint-demo-1');
-          }
-        });
-        state.flows = parsed.flows;
-      }
-      state.activeFlowId = parsed.activeFlowId || state.activeFlowId;
-      state.currentView = parsed.currentView || state.currentView;
-      state.canvasSubView = parsed.canvasSubView || 'backlog';
-      state.canvasGroupFilter = parsed.canvasGroupFilter || 'all';
-      state.canvasStatusFilter = parsed.canvasStatusFilter || 'all';
-      state.kanbanActiveView = (!parsed.kanbanActiveView || parsed.kanbanActiveView === 'sprint-sprint-demo-1')
-        ? 'backlog'
-        : parsed.kanbanActiveView;
-      state.panX = parsed.panX !== undefined ? parsed.panX : state.panX;
-      state.panY = parsed.panY !== undefined ? parsed.panY : state.panY;
-      state.zoom = parsed.zoom !== undefined ? parsed.zoom : state.zoom;
-      state.sidebarOpen = parsed.sidebarOpen !== undefined ? parsed.sidebarOpen : state.sidebarOpen;
-      if (['dark', 'light', 'warm'].includes(parsed.theme)) {
-        state.theme = parsed.theme;
-      }
-
-      const activeFlow = getActiveFlow();
-      if (activeFlow && (!activeFlow.sprints || activeFlow.sprints.length === 0) && state.canvasSubView === 'sprints') {
-        state.canvasSubView = 'backlog';
-      }
-      if (cleanedDemo) {
-        flushToLocalStorage();
-      }
-    } catch (e) {
-      console.error('Failed to parse localStorage state:', e);
+function purgeExpiredTrash() {
+  const cutoff = Date.now() - TRASH_RETENTION_MS;
+  const tombCutoff = Date.now() - TOMBSTONE_RETENTION_MS;
+  let changed = false;
+  state.flows.forEach(flow => {
+    if (Array.isArray(flow.trash)) {
+      const before = flow.trash.length;
+      flow.trash = flow.trash.filter(t => (t.deletedAt || 0) >= cutoff);
+      if (flow.trash.length !== before) changed = true;
     }
+    if (flow.purgedIds) {
+      Object.keys(flow.purgedIds).forEach(id => {
+        if (flow.purgedIds[id] < tombCutoff) delete flow.purgedIds[id];
+      });
+    }
+  });
+  if (state.deletedFlowIds) {
+    Object.keys(state.deletedFlowIds).forEach(id => {
+      if (state.deletedFlowIds[id] < tombCutoff) delete state.deletedFlowIds[id];
+    });
+  }
+  return changed;
+}
+
+function applyLoadedState(parsed) {
+  if (Array.isArray(parsed.flows) && parsed.flows.length > 0) {
+    parsed.flows.forEach(flow => {
+      if (!flow || typeof flow !== 'object') return;
+      if (Array.isArray(flow.notes)) {
+        flow.notes = flow.notes.filter(n => !(n && LEGACY_DEMO_NOTE_TITLES[n.id] === n.title));
+      }
+      if (Array.isArray(flow.connections)) {
+        flow.connections = flow.connections.filter(c => c && !LEGACY_DEMO_CONN_IDS.has(c.id));
+      }
+      if (Array.isArray(flow.sprints)) {
+        flow.sprints = flow.sprints.filter(s => s && s.id !== 'sprint-demo-1');
+      }
+    });
+    const flows = normalizeFlows(parsed.flows);
+    if (flows.length > 0) state.flows = flows;
+  }
+  state.deletedFlowIds = normalizeTombstones(parsed.deletedFlowIds);
+  state.activeFlowId = parsed.activeFlowId || state.activeFlowId;
+  if (!state.flows.some(f => f.id === state.activeFlowId)) state.activeFlowId = state.flows[0].id;
+  state.currentView = parsed.currentView === 'kanban' ? 'kanban' : 'canvas';
+  state.canvasSubView = parsed.canvasSubView || 'backlog';
+  state.canvasGroupFilter = parsed.canvasGroupFilter || 'all';
+  state.canvasStatusFilter = parsed.canvasStatusFilter || 'all';
+  state.canvasPriorityFilter = parsed.canvasPriorityFilter || 'all';
+  state.canvasTagFilter = parsed.canvasTagFilter || 'all';
+  state.kanbanPriorityFilter = parsed.kanbanPriorityFilter || 'all';
+  state.kanbanTagFilter = parsed.kanbanTagFilter || 'all';
+  state.kanbanActiveView = (!parsed.kanbanActiveView || parsed.kanbanActiveView === 'sprint-sprint-demo-1')
+    ? 'backlog'
+    : parsed.kanbanActiveView;
+  state.panX = Number.isFinite(parsed.panX) ? parsed.panX : state.panX;
+  state.panY = Number.isFinite(parsed.panY) ? parsed.panY : state.panY;
+  state.zoom = Number.isFinite(parsed.zoom) && parsed.zoom > 0 ? parsed.zoom : state.zoom;
+  state.sidebarOpen = parsed.sidebarOpen !== undefined ? Boolean(parsed.sidebarOpen) : state.sidebarOpen;
+  if (['dark', 'light', 'warm'].includes(parsed.theme)) {
+    state.theme = parsed.theme;
+  }
+  if (parsed.reminders && typeof parsed.reminders === 'object') {
+    state.reminders = {
+      enabled: Boolean(parsed.reminders.enabled),
+      hour: Number.isInteger(parsed.reminders.hour) && parsed.reminders.hour >= 0 && parsed.reminders.hour <= 23
+        ? parsed.reminders.hour
+        : 9
+    };
+  }
+
+  const activeFlow = getActiveFlow();
+  if (activeFlow && (!activeFlow.sprints || activeFlow.sprints.length === 0) && state.canvasSubView === 'sprints') {
+    state.canvasSubView = 'backlog';
+  }
+}
+
+async function loadPersistedState() {
+  let raw = null;
+  let fromLegacy = false;
+  try {
+    raw = await idbGet(STATE_STORAGE_KEY);
+  } catch (err) {
+    console.warn('IndexedDB unavailable, using localStorage:', err);
+    storageBackend = 'local';
+  }
+  if (!raw) {
+    try {
+      raw = localStorage.getItem(STATE_STORAGE_KEY);
+      fromLegacy = Boolean(raw) && storageBackend === 'idb';
+    } catch (_) {}
+  }
+
+  if (raw) {
+    try {
+      applyLoadedState(JSON.parse(raw));
+    } catch (e) {
+      console.error('Failed to parse saved state:', e);
+      setSaveErrorBanner('Saved data could not be read. Nothing was overwritten — export or inspect your backup before editing.');
+      // Keep the unreadable data safe: do not save over it this session.
+      persistenceDisabled = true;
+    }
+  }
+
+  const purged = purgeExpiredTrash();
+  // Prime change tracking without stamping so loading doesn't look like an edit.
+  resetHistory();
+
+  if (navigator.storage && typeof navigator.storage.persist === 'function') {
+    navigator.storage.persist().catch(() => {});
+  }
+
+  if (fromLegacy) {
+    try {
+      await writePersisted(serializeStateForStorage(currentSnapshot));
+      if (storageBackend === 'idb') localStorage.removeItem(STATE_STORAGE_KEY);
+    } catch (_) {}
+  } else if (purged) {
+    flushToLocalStorage();
   }
 }
 
@@ -188,10 +835,12 @@ function getActiveFlow() {
 
 // --- Syntax Highlighting & Markdown Engine (Zero-Dependency, Offline-Ready) ---
 function escapeHtml(str) {
-  return String(str || '')
+  return String(str ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 const SYNTAX_RULES = {
@@ -287,6 +936,7 @@ function highlightSyntax(code, lang) {
 
 function renderInlineMarkdown(line) {
   let html = escapeHtml(line);
+
   // Inline code
   html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
   // Bold
@@ -298,6 +948,9 @@ function renderInlineMarkdown(line) {
   html = html.replace(/~~([^~]+)~~/g, '<del>$1</del>');
   // Links
   html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  // [[Wiki Links]] to other notes (title already HTML-escaped above)
+  html = html.replace(/\[\[([^\]\n]{1,120})\]\]/g, (m, title) =>
+    `<a href="#" class="wiki-link" data-wiki="${title.replace(/<[^>]*>/g, '')}">${title}</a>`);
   return html;
 }
 
@@ -425,10 +1078,6 @@ function getNoteCurrentPlacement(note, computed) {
   const flow = getActiveFlow();
   const manualSprint = (flow.sprints || []).find(s => (s.explicitNoteIds || []).includes(note.id));
   if (manualSprint) {
-    const compSprint = computed.sprints.find(cs => cs.id === manualSprint.id);
-    if (compSprint && compSprint.status === 'completed' && compSprint.noteIds.size > 0) {
-      return `sprint-${manualSprint.id}`;
-    }
     return `sprint-${manualSprint.id}`;
   }
   const autoSprint = computed.sprints.find(s => s.isAuto && s.noteIds.has(note.id));
@@ -507,7 +1156,7 @@ function moveNotesToDestination(noteIds, destinationValue) {
       const autoSprint = computed.sprints.find(s => s.id === sprintId);
       if (autoSprint) {
         targetSprint = {
-          id: 'sprint-' + Date.now(),
+          id: genId('sprint'),
           name: autoSprint.name,
           category: autoSprint.category || 'Flow Sprints',
           explicitNoteIds: [...autoSprint.explicitNoteIds]
@@ -550,8 +1199,8 @@ const canvasView = document.getElementById('canvas-view');
 const kanbanView = document.getElementById('kanban-view');
 
 // --- Initialization ---
-document.addEventListener('DOMContentLoaded', () => {
-  loadFromLocalStorage();
+document.addEventListener('DOMContentLoaded', async () => {
+  await loadPersistedState();
   initThemeSwitcher();
   initViewToggle();
   initSidebar();
@@ -565,6 +1214,8 @@ document.addEventListener('DOMContentLoaded', () => {
   setupSelectionActions();
   initGlobalSearchModal();
   initConnectionEditModal();
+  initTrashAndHistory();
+  initWikiLinks();
   populateFlowSelector();
   updateViewVisibility();
   
@@ -573,6 +1224,25 @@ document.addEventListener('DOMContentLoaded', () => {
   } else {
     renderKanban();
   }
+
+  initReminders();
+  cleanupLegacyServiceWorkers();
+  checkForSharedContent();
+
+  // Pull other devices' changes on start and whenever the app comes back to the foreground.
+  const gcfg = loadGDriveConfig();
+  if (gcfg.autoSync && isGDriveConfigured(gcfg)) gdriveSync('push', true);
+  let lastForegroundSync = Date.now();
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    checkForSharedContent();
+    checkWebReminders();
+    const cfg = loadGDriveConfig();
+    if (cfg.autoSync && isGDriveConfigured(cfg) && Date.now() - lastForegroundSync > 60000) {
+      lastForegroundSync = Date.now();
+      gdriveSync('push', true);
+    }
+  });
   
   window.addEventListener('resize', () => {
     if (state.currentView === 'canvas') {
@@ -580,6 +1250,283 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 });
+
+// --- Due-date Reminders (native on Android via Capacitor, in-app elsewhere) ---
+const REMINDER_IDS_KEY = 'snotes_native_reminder_ids';
+const REMINDER_FIRED_KEY = 'snotes_reminders_fired';
+let reminderRefreshTimer = null;
+let webReminderInterval = null;
+
+function getLocalNotificationsPlugin() {
+  const cap = window.Capacitor;
+  if (!cap || typeof cap.isNativePlatform !== 'function' || !cap.isNativePlatform()) return null;
+  return (cap.Plugins && cap.Plugins.LocalNotifications) || null;
+}
+
+function reminderIdFor(flowId, noteId) {
+  const h = parseInt(fastHash(`${flowId}|${noteId}`).split(':')[1], 16);
+  return (h & 0x7fffffff) || 1;
+}
+
+function collectDueReminders() {
+  const hour = (state.reminders && Number.isInteger(state.reminders.hour)) ? state.reminders.hour : 9;
+  const out = [];
+  state.flows.forEach(flow => {
+    (flow.notes || []).forEach(note => {
+      if (!note.dueDate || note.status === 'completed') return;
+      const [y, m, d] = note.dueDate.split('-').map(Number);
+      if (!y || !m || !d) return;
+      out.push({ flow, note, fireAt: new Date(y, m - 1, d, hour, 0, 0) });
+    });
+  });
+  return out.sort((a, b) => a.fireAt - b.fireAt);
+}
+
+function scheduleReminderRefresh() {
+  if (reminderRefreshTimer) clearTimeout(reminderRefreshTimer);
+  reminderRefreshTimer = setTimeout(() => {
+    refreshReminders().catch(err => console.error('Reminder refresh failed:', err));
+  }, 1500);
+}
+
+function readJSONKey(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch (_) {
+    return fallback;
+  }
+}
+
+async function refreshReminders() {
+  const LN = getLocalNotificationsPlugin();
+  if (LN) {
+    const previous = readJSONKey(REMINDER_IDS_KEY, []);
+    if (previous.length > 0) {
+      await LN.cancel({ notifications: previous.map(id => ({ id })) }).catch(() => {});
+    }
+    if (!state.reminders || !state.reminders.enabled) {
+      localStorage.setItem(REMINDER_IDS_KEY, '[]');
+      return;
+    }
+    const now = Date.now();
+    const upcoming = collectDueReminders().filter(r => r.fireAt.getTime() > now).slice(0, 60);
+    if (upcoming.length > 0) {
+      await LN.schedule({
+        notifications: upcoming.map(r => ({
+          id: reminderIdFor(r.flow.id, r.note.id),
+          title: `Due today: ${r.note.title || 'Untitled'}`,
+          body: `${r.flow.name}${r.note.priority && r.note.priority !== 'none' ? ` • ${r.note.priority} priority` : ''}`,
+          schedule: { at: r.fireAt },
+          extra: { snotes: true, flowId: r.flow.id, noteId: r.note.id }
+        }))
+      });
+    }
+    localStorage.setItem(REMINDER_IDS_KEY, JSON.stringify(upcoming.map(r => reminderIdFor(r.flow.id, r.note.id))));
+  }
+}
+
+function checkWebReminders() {
+  if (!state.reminders || !state.reminders.enabled || getLocalNotificationsPlugin()) return;
+  const fired = new Set(readJSONKey(REMINDER_FIRED_KEY, []));
+  const now = Date.now();
+  let changed = false;
+  collectDueReminders().forEach(r => {
+    const key = `${r.flow.id}|${r.note.id}|${r.note.dueDate}`;
+    const t = r.fireAt.getTime();
+    if (t > now || fired.has(key)) return;
+    fired.add(key);
+    changed = true;
+    if (now - t > 36 * 60 * 60 * 1000) return; // too old: covered by the startup summary
+    const title = `Due today: ${r.note.title || 'Untitled'}`;
+    if ('Notification' in window && Notification.permission === 'granted') {
+      try {
+        const n = new Notification(title, { body: r.flow.name });
+        n.onclick = () => { window.focus(); jumpToNote(r.flow.id, r.note.id); };
+      } catch (_) {
+        showToast(title, { actionLabel: 'Open', onAction: () => jumpToNote(r.flow.id, r.note.id), duration: 15000 });
+      }
+    } else {
+      showToast(title, { actionLabel: 'Open', onAction: () => jumpToNote(r.flow.id, r.note.id), duration: 15000 });
+    }
+  });
+  if (changed) {
+    localStorage.setItem(REMINDER_FIRED_KEY, JSON.stringify(Array.from(fired).slice(-500)));
+  }
+}
+
+function showDueSummary() {
+  if (!state.reminders || !state.reminders.enabled) return;
+  const today = todayLocalISO();
+  let overdue = 0;
+  let dueToday = 0;
+  state.flows.forEach(f => (f.notes || []).forEach(n => {
+    if (!n.dueDate || n.status === 'completed') return;
+    if (n.dueDate < today) overdue++;
+    else if (n.dueDate === today) dueToday++;
+  }));
+  if (overdue + dueToday === 0) return;
+  const parts = [];
+  if (dueToday) parts.push(`${dueToday} due today`);
+  if (overdue) parts.push(`${overdue} overdue`);
+  const names = [];
+  state.flows.forEach(f => (f.notes || []).forEach(n => {
+    if (n.dueDate && n.status !== 'completed' && n.dueDate <= today && names.length < 3) names.push(n.title || 'Untitled');
+  }));
+  showToast(`Reminders: ${parts.join(', ')} — ${names.join(', ')}${overdue + dueToday > names.length ? '…' : ''}`, {
+    type: overdue ? 'warning' : 'info',
+    duration: 9000
+  });
+}
+
+async function setRemindersEnabled(enabled) {
+  if (enabled) {
+    const LN = getLocalNotificationsPlugin();
+    if (LN) {
+      const perm = await LN.requestPermissions().catch(() => ({ display: 'denied' }));
+      if (perm.display !== 'granted') {
+        showToast('Notifications are blocked for SNotes. Enable them in Android Settings → Apps → SNotes.', { type: 'warning', duration: 9000 });
+      }
+    } else if ('Notification' in window && Notification.permission === 'default') {
+      try { await Notification.requestPermission(); } catch (_) {}
+    }
+  }
+  state.reminders = Object.assign({ hour: 9 }, state.reminders, { enabled });
+  saveToLocalStorage(true);
+  await refreshReminders().catch(err => console.error(err));
+  if (enabled) showDueSummary();
+}
+
+function initReminders() {
+  const checkbox = document.getElementById('reminders-enabled');
+  const hourSel = document.getElementById('reminders-hour');
+  if (hourSel) {
+    for (let h = 0; h < 24; h++) {
+      const opt = document.createElement('option');
+      opt.value = String(h);
+      opt.textContent = `${String(h).padStart(2, '0')}:00`;
+      hourSel.appendChild(opt);
+    }
+    hourSel.value = String((state.reminders && state.reminders.hour) ?? 9);
+    hourSel.addEventListener('change', () => {
+      state.reminders = Object.assign({ enabled: false }, state.reminders, { hour: parseInt(hourSel.value, 10) });
+      saveToLocalStorage(true);
+    });
+  }
+  if (checkbox) {
+    checkbox.checked = Boolean(state.reminders && state.reminders.enabled);
+    checkbox.addEventListener('change', () => setRemindersEnabled(checkbox.checked));
+  }
+
+  const LN = getLocalNotificationsPlugin();
+  if (LN && typeof LN.addListener === 'function') {
+    LN.addListener('localNotificationActionPerformed', (ev) => {
+      const extra = ev && ev.notification && ev.notification.extra;
+      if (extra && extra.flowId && extra.noteId) jumpToNote(extra.flowId, extra.noteId);
+    });
+  }
+  if (!webReminderInterval) webReminderInterval = setInterval(checkWebReminders, 60000);
+  checkWebReminders();
+  scheduleReminderRefresh();
+  showDueSummary();
+}
+
+// --- Android "Share to SNotes" receiver (fed by the native bridge in MainActivity) ---
+function dataUrlToBlob(dataUrl) {
+  const [head, body] = dataUrl.split(',');
+  const mime = (head.match(/^data:([^;]+)/) || [])[1] || 'application/octet-stream';
+  const bin = atob(body || '');
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
+}
+
+async function handleSharedPayload(json) {
+  let payload;
+  try {
+    payload = JSON.parse(json);
+  } catch (_) {
+    return;
+  }
+  if (!payload || typeof payload !== 'object') return;
+  const text = typeof payload.text === 'string' ? payload.text.trim() : '';
+  const subject = typeof payload.title === 'string' ? payload.title.trim() : '';
+  const attachments = [];
+  if (typeof payload.image === 'string' && payload.image.startsWith('data:image/')) {
+    try {
+      const dataUrl = await compressImageToDataURL(dataUrlToBlob(payload.image));
+      attachments.push({ dataUrl, name: payload.imageName || 'Shared image' });
+    } catch (err) {
+      console.error('Could not read shared image:', err);
+      showToast('The shared image could not be read.', { type: 'error' });
+    }
+  }
+  if (!text && attachments.length === 0) return;
+
+  const firstLine = text.split('\n')[0].trim();
+  const isBareUrl = /^https?:\/\/\S+$/.test(text);
+  let title = subject || (isBareUrl ? '' : firstLine) || (attachments.length ? 'Shared image' : 'Shared note');
+  if (title.length > 80) title = title.slice(0, 77) + '…';
+  const content = isBareUrl ? `[${subject || text}](${text})` : text;
+
+  const note = addNoteProgrammatically({ title, content, contentType: 'markdown', attachments });
+  if (note) {
+    showToast(`Saved shared content as "${note.title}"`, {
+      type: 'success',
+      actionLabel: 'Open',
+      onAction: () => openNoteEditorModal([note.id])
+    });
+  }
+}
+
+async function checkForSharedContent() {
+  const nativePlugin = getSNotesNativePlugin();
+  if (!nativePlugin) return;
+  try {
+    const res = await nativePlugin.consumeShare();
+    if (res && res.json) await handleSharedPayload(res.json);
+  } catch (err) {
+    console.error('Could not read shared content:', err);
+  }
+}
+// Called by MainActivity when a share arrives while the app is already open.
+window.__snotesCheckShare = checkForSharedContent;
+
+// --- Google OAuth PKCE helpers ---
+const GDRIVE_PKCE_KEY = 'snotes_gdrive_pkce';
+
+function base64UrlFromBytes(bytes) {
+  let bin = '';
+  bytes.forEach(b => { bin += String.fromCharCode(b); });
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function createPkcePair() {
+  const random = new Uint8Array(48);
+  crypto.getRandomValues(random);
+  const verifier = base64UrlFromBytes(random);
+  if (window.crypto && crypto.subtle && typeof crypto.subtle.digest === 'function') {
+    try {
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+      return { verifier, challenge: base64UrlFromBytes(new Uint8Array(digest)), method: 'S256' };
+    } catch (_) {}
+  }
+  return { verifier, challenge: verifier, method: 'plain' };
+}
+
+// --- One-time cleanup that used to live in an inline <script> (kept out of HTML for CSP) ---
+function cleanupLegacyServiceWorkers() {
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.getRegistrations().then(regs => {
+      regs.forEach(reg => reg.unregister());
+    }).catch(() => {});
+  }
+  if ('caches' in window) {
+    caches.keys().then(keys => {
+      keys.forEach(k => caches.delete(k));
+    }).catch(() => {});
+  }
+}
 
 // --- Theme Switching (Dark / Light / Warm) ---
 function isLightOrWarmTheme() {
@@ -721,7 +1668,7 @@ function initSidebar() {
     const name = newFlowInput.value.trim();
     if (name) {
       const newFlow = {
-        id: 'flow-' + Date.now(),
+        id: genId('flow'),
         name: name,
         notes: [],
         connections: [],
@@ -825,15 +1772,8 @@ function exportFlowToMarkdown() {
   }
 
   const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
   const safeName = (flow.name || 'flow').toLowerCase().replace(/[^a-z0-9-_]+/g, '-');
-  a.href = url;
-  a.download = `${safeName}-notes.md`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  saveBlobToDevice(blob, `${safeName}-notes.md`);
 }
 
 // --- Cross-Flow Note Copy / Move / Duplicate & Flow Duplication ---
@@ -851,7 +1791,7 @@ function duplicateNoteInActiveFlow(noteId) {
   const note = flow.notes.find(n => n.id === noteId);
   if (!note) return;
 
-  const newId = 'note-' + Date.now() + '-' + Math.floor(Math.random() * 1000);
+  const newId = genId('note');
   const clone = deepCloneNoteObject(note, newId, 30, 30);
   clone.title = `${note.title || 'Untitled'} (Copy)`;
   flow.notes.push(clone);
@@ -883,12 +1823,11 @@ function copyOrMoveNotesToFlow(noteIds, targetFlowId, removeOriginal = false) {
 
   const idSet = new Set(noteIds);
   const idMap = {};
-  const nowBase = Date.now();
 
   noteIds.forEach((oldId, idx) => {
     const srcNote = srcFlow.notes.find(n => n.id === oldId);
     if (!srcNote) return;
-    const newId = `note-${nowBase}-${idx}-${Math.floor(Math.random() * 1000)}`;
+    const newId = genId('note');
     idMap[oldId] = newId;
     const clone = deepCloneNoteObject(srcNote, newId, 20, 20);
     targetFlow.notes.push(clone);
@@ -898,7 +1837,7 @@ function copyOrMoveNotesToFlow(noteIds, targetFlowId, removeOriginal = false) {
   (srcFlow.connections || []).forEach((conn, idx) => {
     if (idMap[conn.from] && idMap[conn.to]) {
       const clonedConn = JSON.parse(JSON.stringify(conn));
-      clonedConn.id = `conn-${nowBase}-${idx}-${Math.floor(Math.random() * 1000)}`;
+      clonedConn.id = genId('conn');
       clonedConn.from = idMap[conn.from];
       clonedConn.to = idMap[conn.to];
       targetFlow.connections.push(clonedConn);
@@ -923,9 +1862,11 @@ function copyOrMoveNotesToFlow(noteIds, targetFlowId, removeOriginal = false) {
 function duplicateFlow(flowId) {
   const srcFlow = state.flows.find(f => f.id === flowId);
   if (!srcFlow) return;
-  const clonedFlow = JSON.parse(JSON.stringify(srcFlow));
-  const now = Date.now();
-  clonedFlow.id = `flow-${now}`;
+  const clonedFlow = JSON.parse(jsonWithoutRuntimeFields(srcFlow, false));
+  clonedFlow.id = genId('flow');
+  clonedFlow.trash = [];
+  clonedFlow.purgedIds = {};
+  delete clonedFlow.metaUpdatedAt;
   clonedFlow.name = `${srcFlow.name} (Copy)`;
   state.flows.push(clonedFlow);
   selectActiveFlow(clonedFlow.id);
@@ -934,21 +1875,49 @@ function duplicateFlow(flowId) {
 function exportWorkspaceJSON() {
   flushToLocalStorage();
   const payload = {
-    version: 1,
+    version: 3,
     exportedAt: new Date().toISOString(),
-    flows: state.flows,
+    flows: JSON.parse(jsonWithoutRuntimeFields(state.flows, false)),
     activeFlowId: state.activeFlowId
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  saveBlobToDevice(blob, `snotes-backup-${todayLocalISO()}.json`);
+}
+
+// Android WebView ignores <a download>, so on Android the SNotesNative Capacitor
+// plugin (android-overrides/SNotesNativePlugin.java) writes the file to Downloads/SNotes.
+function getSNotesNativePlugin() {
+  const cap = window.Capacitor;
+  if (!cap || typeof cap.isNativePlatform !== 'function' || !cap.isNativePlatform()) return null;
+  return (cap.Plugins && cap.Plugins.SNotesNative) || null;
+}
+
+function saveBlobToDevice(blob, filename) {
+  const nativePlugin = getSNotesNativePlugin();
+  if (nativePlugin) {
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const base64 = String(reader.result).split(',')[1] || '';
+      try {
+        const res = await nativePlugin.saveFile({ name: filename, mime: blob.type || 'application/octet-stream', base64 });
+        showToast(`Saved to ${res && res.path ? res.path : 'Downloads/SNotes'}`, { type: 'success' });
+      } catch (err) {
+        console.error('Native save failed:', err);
+        showToast(`Could not save ${filename}: ${err && err.message ? err.message : err}`, { type: 'error', duration: 9000 });
+      }
+    };
+    reader.onerror = () => showToast(`Could not save ${filename}`, { type: 'error' });
+    reader.readAsDataURL(blob);
+    return;
+  }
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
-  const dateStr = new Date().toISOString().slice(0, 10);
   a.href = url;
-  a.download = `snotes-backup-${dateStr}.json`;
+  a.download = filename;
   document.body.appendChild(a);
   a.click();
   a.remove();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
 function importWorkspaceJSON(e) {
@@ -964,8 +1933,8 @@ function importWorkspaceJSON(e) {
         alert('Invalid backup file: no flows found.');
         return;
       }
-      if (confirm(`Import ${importedFlows.length} flow(s)? This will replace your current workspace.`)) {
-        state.flows = importedFlows;
+      if (confirm(`Import ${importedFlows.length} flow(s)? This will replace your current workspace (you can Undo).`)) {
+        state.flows = normalizeFlows(importedFlows);
         state.activeFlowId = parsed.activeFlowId && state.flows.some(f => f.id === parsed.activeFlowId)
           ? parsed.activeFlowId
           : state.flows[0].id;
@@ -1008,7 +1977,9 @@ function loadGDriveConfig() {
         folderId: parsed.folderId || '',
         fileId: parsed.fileId || '',
         autoSync: Boolean(parsed.autoSync),
-        lastSyncAt: parsed.lastSyncAt || ''
+        lastSyncAt: parsed.lastSyncAt || '',
+        remoteVersion: parsed.remoteVersion || '',
+        lastPushedSig: parsed.lastPushedSig || ''
       };
     }
   } catch (e) {
@@ -1024,7 +1995,9 @@ function loadGDriveConfig() {
     folderId: '',
     fileId: '',
     autoSync: false,
-    lastSyncAt: ''
+    lastSyncAt: '',
+    remoteVersion: '',
+    lastPushedSig: ''
   };
 }
 
@@ -1121,6 +2094,9 @@ async function gdriveFetch(url, options = {}, cfg = loadGDriveConfig()) {
 
   let resp = await doRequest(token);
   if (resp.status === 401 && cfg.refreshToken && cfg.clientId) {
+    // Drop the rejected token so getValidGDriveAccessToken really refreshes.
+    // (Setting tokenExpiry = 0 alone made it hand back the same stale token.)
+    cfg.accessToken = '';
     cfg.tokenExpiry = 0;
     token = await getValidGDriveAccessToken(cfg);
     resp = await doRequest(token);
@@ -1145,7 +2121,7 @@ async function ensureGDriveDedicatedFolder(cfg) {
     cfg.folderId = '';
   }
 
-  const escapedName = folderName.replace(/'/g, "\\'");
+  const escapedName = folderName.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
   const q = `mimeType = 'application/vnd.google-apps.folder' and name = '${escapedName}' and trashed = false`;
   const listResp = await gdriveFetch(
     `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name)&spaces=drive`,
@@ -1199,6 +2175,8 @@ async function findGDriveWorkspaceFileId(cfg, folderId) {
       }
     }
     cfg.fileId = '';
+    cfg.remoteVersion = '';
+    cfg.lastPushedSig = '';
   }
 
   const q = `'${folderId}' in parents and name = '${GDRIVE_FILE_NAME}' and trashed = false`;
@@ -1219,147 +2197,276 @@ async function findGDriveWorkspaceFileId(cfg, folderId) {
   return null;
 }
 
-async function gdrivePushWorkspace(silent = false) {
-  const cfg = loadGDriveConfig();
-  if (!isGDriveConfigured(cfg)) {
-    if (!silent) {
-      openGDriveModal();
-    }
-    return;
-  }
-  if (gdriveSyncInProgress) return;
-  gdriveSyncInProgress = true;
-  updateGDriveStatusUI('syncing', `Uploading to /${cfg.folderName}...`);
-
-  try {
-    const folderId = await ensureGDriveDedicatedFolder(cfg);
-    const existingFileId = await findGDriveWorkspaceFileId(cfg, folderId);
-
-    const payload = JSON.stringify({
-      version: 2,
-      updatedAt: new Date().toISOString(),
-      flows: state.flows,
-      activeFlowId: state.activeFlowId
-    }, null, 2);
-
-    if (existingFileId) {
-      const updateResp = await gdriveFetch(
-        `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(existingFileId)}?uploadType=media&fields=id`,
-        {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json; charset=UTF-8' },
-          body: payload
-        },
-        cfg
-      );
-      if (!updateResp.ok) {
-        const errText = await updateResp.text();
-        throw new Error(`Upload failed (${updateResp.status}): ${errText}`);
-      }
-    } else {
-      const boundary = 'snotes_multipart_' + Date.now();
-      const metadata = {
-        name: GDRIVE_FILE_NAME,
-        mimeType: 'application/json',
-        parents: [folderId]
-      };
-      const multipartBody =
-        `--${boundary}\r\n` +
-        `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
-        `${JSON.stringify(metadata)}\r\n` +
-        `--${boundary}\r\n` +
-        `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
-        `${payload}\r\n` +
-        `--${boundary}--`;
-
-      const createResp = await gdriveFetch(
-        'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
-          body: multipartBody
-        },
-        cfg
-      );
-      if (!createResp.ok) {
-        const errText = await createResp.text();
-        throw new Error(`File creation failed (${createResp.status}): ${errText}`);
-      }
-      const created = await createResp.json();
-      cfg.fileId = created.id;
-    }
-
-    cfg.lastSyncAt = new Date().toISOString();
-    saveGDriveConfig(cfg);
-    updateGDriveStatusUI('connected');
-  } catch (err) {
-    console.error('Google Drive push failed:', err);
-    updateGDriveStatusUI('error', `Push failed: ${err.message}`);
-    if (!silent) {
-      alert(`Google Drive Push failed:\n${err.message}`);
-    }
-  } finally {
-    gdriveSyncInProgress = false;
-  }
+// --- Conflict-aware sync: merge local and remote by per-note timestamps ---
+function noteTimestamp(n, inTrash) {
+  const u = finiteOr(n.updatedAt, 0);
+  return inTrash ? Math.max(u, finiteOr(n.deletedAt, 0)) : u;
 }
 
-async function gdrivePullWorkspace() {
+function mergeFlowPair(localFlow, remoteFlow) {
+  if (!localFlow) return JSON.parse(JSON.stringify(remoteFlow));
+  if (!remoteFlow) return localFlow;
+
+  const items = new Map(); // id -> { note, inTrash, ts, side }
+  const consider = (note, inTrash, side) => {
+    const ts = noteTimestamp(note, inTrash);
+    const prev = items.get(note.id);
+    // Ties go to the local copy.
+    if (!prev || ts > prev.ts || (ts === prev.ts && side === 'local' && prev.side !== 'local')) {
+      items.set(note.id, { note, inTrash, ts, side });
+    }
+  };
+  (localFlow.notes || []).forEach(n => consider(n, false, 'local'));
+  (localFlow.trash || []).forEach(n => consider(n, true, 'local'));
+  (remoteFlow.notes || []).forEach(n => consider(n, false, 'remote'));
+  (remoteFlow.trash || []).forEach(n => consider(n, true, 'remote'));
+
+  const tombs = Object.assign({}, remoteFlow.purgedIds || {});
+  Object.entries(localFlow.purgedIds || {}).forEach(([id, ts]) => {
+    tombs[id] = Math.max(ts, tombs[id] || 0);
+  });
+
+  const notes = [];
+  const trash = [];
+  // Keep local ordering first (z-order on canvas), then remote-only notes.
+  const order = [];
+  const seenOrder = new Set();
+  [...(localFlow.notes || []), ...(localFlow.trash || []), ...(remoteFlow.notes || []), ...(remoteFlow.trash || [])]
+    .forEach(n => { if (!seenOrder.has(n.id)) { seenOrder.add(n.id); order.push(n.id); } });
+  order.forEach(id => {
+    const it = items.get(id);
+    if (!it) return;
+    if (tombs[id] !== undefined && tombs[id] >= it.ts) return;
+    delete tombs[id];
+    const copy = it.side === 'local' ? it.note : JSON.parse(JSON.stringify(it.note));
+    (it.inTrash ? trash : notes).push(copy);
+  });
+
+  const metaSource = finiteOr(remoteFlow.metaUpdatedAt, 0) > finiteOr(localFlow.metaUpdatedAt, 0) ? remoteFlow : localFlow;
+  const merged = Object.assign({}, localFlow, {
+    name: metaSource.name,
+    metaUpdatedAt: Math.max(finiteOr(localFlow.metaUpdatedAt, 0), finiteOr(remoteFlow.metaUpdatedAt, 0)),
+    connections: JSON.parse(JSON.stringify(metaSource.connections || [])),
+    sprints: JSON.parse(JSON.stringify(metaSource.sprints || [])),
+    notes,
+    trash,
+    purgedIds: tombs
+  });
+  const liveIds = new Set(notes.map(n => n.id));
+  merged.connections = merged.connections.filter(c => liveIds.has(c.from) && liveIds.has(c.to));
+  return merged;
+}
+
+function flowLatestActivity(flow) {
+  let ts = finiteOr(flow.metaUpdatedAt, 0);
+  (flow.notes || []).forEach(n => { ts = Math.max(ts, finiteOr(n.updatedAt, 0)); });
+  (flow.trash || []).forEach(n => { ts = Math.max(ts, finiteOr(n.deletedAt, 0)); });
+  return ts;
+}
+
+function mergeWorkspaces(localFlows, localDeleted, remoteFlows, remoteDeleted) {
+  const deleted = Object.assign({}, remoteDeleted || {});
+  Object.entries(localDeleted || {}).forEach(([id, ts]) => { deleted[id] = Math.max(ts, deleted[id] || 0); });
+
+  const remoteById = new Map(remoteFlows.map(f => [f.id, f]));
+  const localIds = new Set(localFlows.map(f => f.id));
+  const result = [];
+  const consider = (merged) => {
+    const tomb = deleted[merged.id];
+    if (tomb !== undefined && tomb >= flowLatestActivity(merged)) return;
+    delete deleted[merged.id];
+    result.push(merged);
+  };
+  localFlows.forEach(lf => consider(mergeFlowPair(lf, remoteById.get(lf.id))));
+  remoteFlows.forEach(rf => { if (!localIds.has(rf.id)) consider(mergeFlowPair(null, rf)); });
+  return { flows: result, deletedFlowIds: deleted };
+}
+
+function fastHash(str) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return `${str.length}:${(h >>> 0).toString(16)}`;
+}
+
+function buildSyncPayload() {
+  return JSON.stringify({
+    version: 3,
+    updatedAt: new Date().toISOString(),
+    flows: JSON.parse(jsonWithoutRuntimeFields(state.flows, false)),
+    deletedFlowIds: state.deletedFlowIds || {},
+    activeFlowId: state.activeFlowId
+  });
+}
+
+function syncSignature() {
+  return fastHash(jsonWithoutRuntimeFields({ f: state.flows, d: state.deletedFlowIds || {} }, false));
+}
+
+function applyMergedWorkspace(merged) {
+  const before = syncSignature();
+  state.flows = merged.flows.length > 0 ? merged.flows : state.flows;
+  state.deletedFlowIds = merged.deletedFlowIds;
+  if (!state.flows.some(f => f.id === state.activeFlowId)) state.activeFlowId = state.flows[0].id;
+  const changed = syncSignature() !== before;
+  if (!changed) return false;
+  selectedNoteIds.clear();
+  // Merge results already carry their timestamps; prime tracking without stamping.
+  resetHistory();
+  writePersisted(serializeStateForStorage(currentSnapshot));
+  populateFlowSelector();
+  renderSidebarFlows();
+  const editorModal = document.getElementById('note-editor-modal');
+  if (editorModal && !editorModal.classList.contains('hidden')) editorModal.classList.add('hidden');
+  if (state.currentView === 'canvas') renderCanvas();
+  else renderKanban();
+  scheduleReminderRefresh();
+  return true;
+}
+
+let gdrivePendingSync = false;
+
+// mode: 'push' (merge remote changes, then upload) | 'pull' (merge remote into local only)
+async function gdriveSync(mode = 'push', silent = false) {
   const cfg = loadGDriveConfig();
   if (!isGDriveConfigured(cfg)) {
-    openGDriveModal();
+    if (!silent) openGDriveModal();
     return;
   }
-  if (gdriveSyncInProgress) return;
+  if (gdriveSyncInProgress) {
+    gdrivePendingSync = true;
+    return;
+  }
+  if (saveTimeout) flushToLocalStorage();
   gdriveSyncInProgress = true;
-  updateGDriveStatusUI('syncing', `Downloading from /${cfg.folderName}...`);
+  updateGDriveStatusUI('syncing', `Syncing with /${cfg.folderName}...`);
 
+  let mergedRemote = false;
   try {
     const folderId = await ensureGDriveDedicatedFolder(cfg);
     const fileId = await findGDriveWorkspaceFileId(cfg, folderId);
-    if (!fileId) {
+
+    if (fileId) {
+      const metaResp = await gdriveFetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,version`,
+        { method: 'GET' },
+        cfg
+      );
+      if (!metaResp.ok) throw new Error(`Could not read cloud file info (${metaResp.status})`);
+      const meta = await metaResp.json();
+      const remoteChanged = !cfg.remoteVersion || String(meta.version) !== String(cfg.remoteVersion);
+
+      if (remoteChanged) {
+        const downloadResp = await gdriveFetch(
+          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
+          { method: 'GET' },
+          cfg
+        );
+        if (!downloadResp.ok) {
+          const errText = await downloadResp.text();
+          throw new Error(`Download failed (${downloadResp.status}): ${errText}`);
+        }
+        const parsed = await downloadResp.json();
+        const remoteFlowsRaw = Array.isArray(parsed) ? parsed : parsed.flows;
+        if (!Array.isArray(remoteFlowsRaw)) throw new Error('Cloud file does not contain valid flows.');
+        const remoteFlows = normalizeFlows(remoteFlowsRaw);
+        const merged = mergeWorkspaces(
+          state.flows,
+          state.deletedFlowIds,
+          remoteFlows,
+          normalizeTombstones(parsed.deletedFlowIds)
+        );
+        mergedRemote = applyMergedWorkspace(merged);
+        cfg.remoteVersion = String(meta.version);
+        // If the merge left local identical to the cloud copy, there is nothing to upload.
+        const remoteSig = fastHash(jsonWithoutRuntimeFields({ f: remoteFlows, d: normalizeTombstones(parsed.deletedFlowIds) }, false));
+        if (remoteSig === syncSignature()) cfg.lastPushedSig = remoteSig;
+      }
+    }
+
+    if (mode === 'push') {
+      const sig = syncSignature();
+      if (!fileId || sig !== cfg.lastPushedSig) {
+        const payload = buildSyncPayload();
+        let newVersion = '';
+        if (fileId) {
+          const updateResp = await gdriveFetch(
+            `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=media&fields=id,version`,
+            {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+              body: payload
+            },
+            cfg
+          );
+          if (!updateResp.ok) {
+            const errText = await updateResp.text();
+            throw new Error(`Upload failed (${updateResp.status}): ${errText}`);
+          }
+          newVersion = (await updateResp.json()).version;
+        } else {
+          const boundary = 'snotes_multipart_' + genId('b');
+          const metadata = { name: GDRIVE_FILE_NAME, mimeType: 'application/json', parents: [folderId] };
+          const multipartBody =
+            `--${boundary}\r\n` +
+            `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+            `${JSON.stringify(metadata)}\r\n` +
+            `--${boundary}\r\n` +
+            `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+            `${payload}\r\n` +
+            `--${boundary}--`;
+          const createResp = await gdriveFetch(
+            'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,version',
+            {
+              method: 'POST',
+              headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
+              body: multipartBody
+            },
+            cfg
+          );
+          if (!createResp.ok) {
+            const errText = await createResp.text();
+            throw new Error(`File creation failed (${createResp.status}): ${errText}`);
+          }
+          const created = await createResp.json();
+          cfg.fileId = created.id;
+          newVersion = created.version;
+        }
+        cfg.remoteVersion = newVersion ? String(newVersion) : '';
+        cfg.lastPushedSig = sig;
+      }
+    } else if (!fileId && !silent) {
       updateGDriveStatusUI('connected', `No ${GDRIVE_FILE_NAME} in /${cfg.folderName} yet`);
       alert(`No cloud workspace file (${GDRIVE_FILE_NAME}) found inside your /${cfg.folderName} Google Drive folder yet. Click "Push" first to upload your notes.`);
-      return;
     }
-
-    const downloadResp = await gdriveFetch(
-      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
-      { method: 'GET' },
-      cfg
-    );
-    if (!downloadResp.ok) {
-      const errText = await downloadResp.text();
-      throw new Error(`Download failed (${downloadResp.status}): ${errText}`);
-    }
-
-    const parsed = await downloadResp.json();
-    const remoteFlows = Array.isArray(parsed) ? parsed : parsed.flows;
-    if (!Array.isArray(remoteFlows) || remoteFlows.length === 0) {
-      throw new Error('Cloud file does not contain valid flows.');
-    }
-
-    state.flows = remoteFlows;
-    state.activeFlowId = parsed.activeFlowId && state.flows.some(f => f.id === parsed.activeFlowId)
-      ? parsed.activeFlowId
-      : state.flows[0].id;
-    selectedNoteIds.clear();
-    populateFlowSelector();
-    renderSidebarFlows();
-    flushToLocalStorage();
-
-    if (state.currentView === 'canvas') renderCanvas();
-    else renderKanban();
 
     cfg.lastSyncAt = new Date().toISOString();
     saveGDriveConfig(cfg);
     updateGDriveStatusUI('connected');
+    if (mergedRemote && !silent) showToast('Merged changes from Google Drive', { type: 'success' });
+    else if (mergedRemote) showToast('Synced changes from another device', { type: 'success', duration: 3000 });
   } catch (err) {
-    console.error('Google Drive pull failed:', err);
-    updateGDriveStatusUI('error', `Pull failed: ${err.message}`);
-    alert(`Google Drive Pull failed:\n${err.message}`);
+    console.error('Google Drive sync failed:', err);
+    saveGDriveConfig(cfg);
+    updateGDriveStatusUI('error', `Sync failed: ${err.message}`);
+    if (!silent) alert(`Google Drive sync failed:\n${err.message}`);
   } finally {
     gdriveSyncInProgress = false;
+    if (gdrivePendingSync) {
+      gdrivePendingSync = false;
+      setTimeout(() => gdriveSync('push', true), 500);
+    }
   }
+}
+
+function gdrivePushWorkspace(silent = false) {
+  return gdriveSync('push', silent);
+}
+
+function gdrivePullWorkspace() {
+  return gdriveSync('pull', false);
 }
 
 async function gdriveDeleteRemoteFile() {
@@ -1384,6 +2491,8 @@ async function gdriveDeleteRemoteFile() {
       throw new Error(`Delete failed (${delResp.status})`);
     }
     cfg.fileId = '';
+    cfg.remoteVersion = '';
+    cfg.lastPushedSig = '';
     saveGDriveConfig(cfg);
     const feedback = document.getElementById('gdrive-modal-feedback');
     if (feedback) {
@@ -1455,7 +2564,7 @@ function initGoogleDriveSync() {
   }
 
   if (authBtn) {
-    authBtn.addEventListener('click', () => {
+    authBtn.addEventListener('click', async () => {
       const clientId = document.getElementById('gdrive-client-id').value.trim();
       if (!clientId) {
         if (feedback) {
@@ -1465,6 +2574,10 @@ function initGoogleDriveSync() {
         return;
       }
       const redirectUri = 'http://localhost';
+      // PKCE: the code is useless without this verifier, which never leaves the app.
+      const pkce = await createPkcePair();
+      const stateToken = base64UrlFromBytes(crypto.getRandomValues(new Uint8Array(16)));
+      localStorage.setItem(GDRIVE_PKCE_KEY, JSON.stringify({ verifier: pkce.verifier, state: stateToken, createdAt: Date.now() }));
       const authUrl =
         `https://accounts.google.com/o/oauth2/v2/auth?` +
         `client_id=${encodeURIComponent(clientId)}` +
@@ -1472,7 +2585,10 @@ function initGoogleDriveSync() {
         `&response_type=code` +
         `&scope=${encodeURIComponent(GDRIVE_SCOPE)}` +
         `&access_type=offline` +
-        `&prompt=consent`;
+        `&prompt=consent` +
+        `&code_challenge=${encodeURIComponent(pkce.challenge)}` +
+        `&code_challenge_method=${pkce.method}` +
+        `&state=${encodeURIComponent(stateToken)}`;
 
       window.open(authUrl, '_blank', 'noopener,noreferrer');
       if (codeRow) codeRow.classList.remove('hidden');
@@ -1495,10 +2611,19 @@ function initGoogleDriveSync() {
         }
         return;
       }
+      const pkceSaved = readJSONKey(GDRIVE_PKCE_KEY, null);
       // Allow pasting full redirected URL or raw code
       if (rawCode.includes('code=')) {
         try {
           const urlObj = new URL(rawCode.startsWith('http') ? rawCode : `http://localhost/?${rawCode}`);
+          const returnedState = urlObj.searchParams.get('state');
+          if (pkceSaved && returnedState && returnedState !== pkceSaved.state) {
+            if (feedback) {
+              feedback.style.color = 'var(--color-danger)';
+              feedback.textContent = 'This code belongs to a different sign-in attempt. Click Authorize again.';
+            }
+            return;
+          }
           rawCode = urlObj.searchParams.get('code') || rawCode;
         } catch (_) {}
       }
@@ -1515,6 +2640,7 @@ function initGoogleDriveSync() {
           grant_type: 'authorization_code'
         });
         if (clientSecret) body.set('client_secret', clientSecret);
+        if (pkceSaved && pkceSaved.verifier) body.set('code_verifier', pkceSaved.verifier);
 
         const resp = await fetch('https://oauth2.googleapis.com/token', {
           method: 'POST',
@@ -1536,6 +2662,7 @@ function initGoogleDriveSync() {
         if (data.refresh_token) cfg.refreshToken = data.refresh_token;
         cfg.tokenExpiry = Date.now() + ((data.expires_in || 3500) * 1000);
         saveGDriveConfig(cfg);
+        localStorage.removeItem(GDRIVE_PKCE_KEY);
         if (feedback) {
           feedback.style.color = 'var(--color-success)';
           feedback.textContent = 'Authorized! Click "Save & Test" to verify your /SNotes folder.';
@@ -1556,6 +2683,8 @@ function initGoogleDriveSync() {
       if (newFolderName !== cfg.folderName) {
         cfg.folderId = '';
         cfg.fileId = '';
+        cfg.remoteVersion = '';
+        cfg.lastPushedSig = '';
       }
       cfg.folderName = newFolderName;
       cfg.clientId = document.getElementById('gdrive-client-id').value.trim();
@@ -2366,7 +3495,11 @@ function getNoteTags(note) {
       if (clean) tagSet.add(clean);
     });
   }
-  const text = String(note.content || '');
+  // Code notes are full of '#' (comments, hex colors, shebangs) - don't mine them for tags.
+  if (CODE_CONTENT_TYPES.includes(note.contentType)) return Array.from(tagSet);
+  const text = String(note.content || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`[^`\n]*`/g, ' ');
   const regex = /(?:^|\s)#([a-zA-Z][a-zA-Z0-9_-]{1,24})\b/gm;
   let m;
   while ((m = regex.exec(text)) !== null) {
@@ -2394,10 +3527,11 @@ function getNoteChecklistProgress(note) {
       if (m[1].toLowerCase() === 'x') done++;
     }
   }
+  if (total === 0) return null; // no checklist -> no "0/0" badge
   return {
     total,
     done,
-    percent: total > 0 ? Math.round((done / total) * 100) : 0
+    percent: Math.round((done / total) * 100)
   };
 }
 
@@ -2419,8 +3553,7 @@ function toggleNoteChecklistItem(note, lineIndex) {
 
 function isNoteOverdue(note) {
   if (!note || !note.dueDate || note.status === 'completed') return false;
-  const todayStr = new Date().toISOString().slice(0, 10);
-  return note.dueDate < todayStr;
+  return note.dueDate < todayLocalISO();
 }
 
 function noteMatchesMetaFilters(note, priorityFilter, tagFilter) {
@@ -2449,7 +3582,7 @@ function createNewNote(status = 'open', templateKey = '') {
   const canvasX = baseCanvasX + (overlapCount * 20);
   const canvasY = baseCanvasY + (overlapCount * 20);
   
-  const id = 'note-' + Date.now();
+  const id = genId('note');
   const colors = ['hsla(210, 70%, 25%, 0.6)', 'hsla(270, 65%, 25%, 0.6)', 'hsla(25, 75%, 25%, 0.6)', 'hsla(140, 60%, 22%, 0.6)'];
   const randomColor = colors[Math.floor(Math.random() * colors.length)];
   const tpl = templateKey && NOTE_TEMPLATES[templateKey] ? NOTE_TEMPLATES[templateKey] : null;
@@ -2490,7 +3623,7 @@ function createNewNote(status = 'open', templateKey = '') {
         const autoSprint = computed.sprints.find(s => s.id === sprintId && s.isAuto);
         if (autoSprint) {
           const promoted = {
-            id: 'sprint-' + Date.now(),
+            id: genId('sprint'),
             name: autoSprint.name,
             category: autoSprint.category,
             explicitNoteIds: [...autoSprint.explicitNoteIds, id]
@@ -2538,8 +3671,21 @@ function createNewNote(status = 'open', templateKey = '') {
   }
 }
 
-function deleteNote(id) {
+function deleteNote(id, { silent = false } = {}) {
   const flow = getActiveFlow();
+  const note = flow.notes.find(n => n.id === id);
+  if (!note) return;
+  if (!Array.isArray(flow.trash)) flow.trash = [];
+
+  // Move to Trash, remembering links and sprint membership so Restore can put it back.
+  const trashed = JSON.parse(jsonWithoutRuntimeFields(note, false));
+  trashed.deletedAt = Date.now();
+  trashed.trashMeta = {
+    connections: flow.connections.filter(c => c.from === id || c.to === id),
+    sprintIds: (flow.sprints || []).filter(s => (s.explicitNoteIds || []).includes(id)).map(s => s.id)
+  };
+  flow.trash.unshift(trashed);
+
   flow.notes = flow.notes.filter(n => n.id !== id);
   flow.connections = flow.connections.filter(c => c.from !== id && c.to !== id);
   
@@ -2553,13 +3699,164 @@ function deleteNote(id) {
   
   selectedNoteIds.delete(id);
   
-  saveToLocalStorage();
+  saveToLocalStorage(true);
   
   if (state.currentView === 'canvas') {
     renderCanvas();
   } else {
     renderKanban();
   }
+  updateHistoryButtons();
+  if (!silent) {
+    showToast(`Moved "${note.title || 'Untitled'}" to Trash`, {
+      actionLabel: 'Undo',
+      onAction: () => restoreNoteFromTrash(flow.id, id)
+    });
+  }
+}
+
+function restoreNoteFromTrash(flowId, id) {
+  const flow = state.flows.find(f => f.id === flowId);
+  if (!flow || !Array.isArray(flow.trash)) return;
+  const idx = flow.trash.findIndex(t => t.id === id);
+  if (idx === -1) return;
+  const [item] = flow.trash.splice(idx, 1);
+  const meta = item.trashMeta || {};
+  delete item.trashMeta;
+  delete item.deletedAt;
+  item.updatedAt = Date.now();
+  if (flow.notes.some(n => n.id === item.id)) item.id = genId('note');
+  flow.notes.push(item);
+  const liveIds = new Set(flow.notes.map(n => n.id));
+  (meta.connections || []).forEach(c => {
+    if (liveIds.has(c.from) && liveIds.has(c.to) && !flow.connections.some(x => x.from === c.from && x.to === c.to)) {
+      flow.connections.push(c);
+    }
+  });
+  (meta.sprintIds || []).forEach(sid => {
+    const sp = (flow.sprints || []).find(s => s.id === sid);
+    if (sp) {
+      if (!sp.explicitNoteIds) sp.explicitNoteIds = [];
+      if (!sp.explicitNoteIds.includes(item.id)) sp.explicitNoteIds.push(item.id);
+    }
+  });
+  saveToLocalStorage(true);
+  if (flow.id === state.activeFlowId) {
+    if (state.currentView === 'canvas') renderCanvas();
+    else renderKanban();
+  }
+  updateHistoryButtons();
+  renderTrashModal();
+}
+
+function purgeNoteFromTrash(flowId, id) {
+  const flow = state.flows.find(f => f.id === flowId);
+  if (!flow || !Array.isArray(flow.trash)) return;
+  flow.trash = flow.trash.filter(t => t.id !== id);
+  saveToLocalStorage(true);
+  updateHistoryButtons();
+  renderTrashModal();
+}
+
+function renderTrashModal() {
+  const modal = document.getElementById('trash-modal');
+  if (!modal || modal.classList.contains('hidden')) return;
+  const list = document.getElementById('trash-list');
+  const flow = getActiveFlow();
+  const items = Array.isArray(flow.trash) ? flow.trash : [];
+  list.innerHTML = '';
+  if (items.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'trash-empty';
+    empty.textContent = 'Trash is empty. Deleted notes stay here for 30 days.';
+    list.appendChild(empty);
+  }
+  items.forEach(item => {
+    const row = document.createElement('div');
+    row.className = 'trash-row';
+    const info = document.createElement('div');
+    info.className = 'trash-info';
+    const title = document.createElement('strong');
+    title.textContent = item.title || 'Untitled';
+    const when = document.createElement('span');
+    const d = new Date(item.deletedAt || 0);
+    const daysLeft = Math.max(0, Math.ceil(((item.deletedAt || 0) + TRASH_RETENTION_MS - Date.now()) / 86400000));
+    when.textContent = `Deleted ${d.toLocaleString()} • ${daysLeft} day(s) left`;
+    info.appendChild(title);
+    info.appendChild(when);
+    const actions = document.createElement('div');
+    actions.className = 'trash-actions';
+    const restoreBtn = document.createElement('button');
+    restoreBtn.className = 'btn btn-sm btn-primary';
+    restoreBtn.type = 'button';
+    restoreBtn.textContent = 'Restore';
+    restoreBtn.addEventListener('click', () => restoreNoteFromTrash(flow.id, item.id));
+    const purgeBtn = document.createElement('button');
+    purgeBtn.className = 'btn btn-sm btn-danger';
+    purgeBtn.type = 'button';
+    purgeBtn.textContent = 'Delete forever';
+    purgeBtn.addEventListener('click', () => {
+      if (confirm(`Permanently delete "${item.title || 'Untitled'}"?`)) purgeNoteFromTrash(flow.id, item.id);
+    });
+    actions.appendChild(restoreBtn);
+    actions.appendChild(purgeBtn);
+    row.appendChild(info);
+    row.appendChild(actions);
+    list.appendChild(row);
+  });
+  const emptyBtn = document.getElementById('trash-empty-btn');
+  if (emptyBtn) emptyBtn.disabled = items.length === 0;
+  const heading = document.getElementById('trash-modal-title');
+  if (heading) heading.textContent = `Trash — ${flow.name}`;
+}
+
+function initTrashAndHistory() {
+  const modal = document.getElementById('trash-modal');
+  const openBtn = document.getElementById('open-trash-btn');
+  const closeBtn = document.getElementById('trash-close-btn');
+  const emptyBtn = document.getElementById('trash-empty-btn');
+  const undoBtn = document.getElementById('undo-btn');
+  const redoBtn = document.getElementById('redo-btn');
+  if (openBtn && modal) {
+    openBtn.addEventListener('click', () => {
+      modal.classList.remove('hidden');
+      renderTrashModal();
+    });
+  }
+  if (closeBtn && modal) closeBtn.addEventListener('click', () => modal.classList.add('hidden'));
+  if (modal) {
+    modal.addEventListener('click', (e) => { if (e.target === modal) modal.classList.add('hidden'); });
+  }
+  if (emptyBtn) {
+    emptyBtn.addEventListener('click', () => {
+      const flow = getActiveFlow();
+      if (!flow.trash || flow.trash.length === 0) return;
+      if (confirm(`Permanently delete ${flow.trash.length} note(s) from Trash?`)) {
+        flow.trash = [];
+        saveToLocalStorage(true);
+        updateHistoryButtons();
+        renderTrashModal();
+      }
+    });
+  }
+  if (undoBtn) undoBtn.addEventListener('click', undoLastChange);
+  if (redoBtn) redoBtn.addEventListener('click', redoLastChange);
+
+  document.addEventListener('keydown', (e) => {
+    if (!(e.ctrlKey || e.metaKey)) return;
+    const t = e.target;
+    const typing = t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName));
+    if (typing) return; // let text fields keep their native undo
+    const key = e.key.toLowerCase();
+    if (key === 'z' && !e.shiftKey) {
+      e.preventDefault();
+      undoLastChange();
+    } else if ((key === 'z' && e.shiftKey) || key === 'y') {
+      e.preventDefault();
+      redoLastChange();
+    }
+  });
+  updateHistoryButtons();
 }
 
 // --- Connections Rendering (Bézier Curves, Styles, Colors & Labels) ---
@@ -2955,6 +4252,9 @@ function resizeCanvasBacking(canvas) {
   canvas.height = Math.max(1, Math.round(cssHeight * dpr));
 }
 
+let lastPenActivityAt = 0;
+const PALM_REJECT_MS = 1500;
+
 function drawSingleStroke(ctx, stroke) {
   const pts = stroke.points;
   if (!pts || pts.length === 0) return;
@@ -3016,6 +4316,29 @@ function drawSingleStroke(ctx, stroke) {
     const cy = (p0.y + p1.y) / 2;
     ctx.beginPath();
     ctx.ellipse(cx, cy, Math.max(1, rx), Math.max(1, ry), 0, 0, Math.PI * 2);
+    ctx.stroke();
+  } else if (stroke.pressure && tool === 'pen' && pts.length > 2) {
+    // Stylus stroke: draw each smoothed segment with a width driven by pen pressure.
+    const base = stroke.width || 2;
+    const widthAt = (p) => base * (0.35 + 1.3 * (typeof p === 'number' ? Math.min(1, Math.max(0, p)) : 0.5));
+    let prevX = pts[0].x;
+    let prevY = pts[0].y;
+    for (let i = 1; i < pts.length - 1; i++) {
+      const midX = (pts[i].x + pts[i + 1].x) / 2;
+      const midY = (pts[i].y + pts[i + 1].y) / 2;
+      ctx.beginPath();
+      ctx.lineWidth = widthAt(pts[i].p);
+      ctx.moveTo(prevX, prevY);
+      ctx.quadraticCurveTo(pts[i].x, pts[i].y, midX, midY);
+      ctx.stroke();
+      prevX = midX;
+      prevY = midY;
+    }
+    const last = pts[pts.length - 1];
+    ctx.beginPath();
+    ctx.lineWidth = widthAt(last.p);
+    ctx.moveTo(prevX, prevY);
+    ctx.lineTo(last.x, last.y);
     ctx.stroke();
   } else {
     // Smooth freehand curve using quadratic midpoints
@@ -3111,12 +4434,9 @@ function exportNoteSketchToPNG(note, sourceCanvas) {
   outCtx.drawImage(sourceCanvas, 0, 0);
 
   const safeTitle = (note.title || 'sketch').replace(/[^a-z0-9-_]+/gi, '_');
-  const a = document.createElement('a');
-  a.href = outCanvas.toDataURL('image/png');
-  a.download = `${safeTitle}.png`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
+  outCanvas.toBlob((blob) => {
+    if (blob) saveBlobToDevice(blob, `${safeTitle}.png`);
+  }, 'image/png');
 }
 
 function compressImageToDataURL(fileOrBlob, maxDim = 900, quality = 0.78) {
@@ -3392,6 +4712,12 @@ function initVectorCanvas(note, cardEl) {
   
   canvas.addEventListener('pointerdown', (e) => {
     if (sketchPinchState) return;
+    // Palm rejection: while a stylus is in use, ignore finger/palm contacts on the sketch.
+    if (e.pointerType === 'pen') lastPenActivityAt = Date.now();
+    if (e.pointerType === 'touch' && Date.now() - lastPenActivityAt < PALM_REJECT_MS) {
+      e.stopPropagation();
+      return;
+    }
     e.stopPropagation();
     canvas.setPointerCapture(e.pointerId);
     cardEl.classList.add('drawing-active');
@@ -3424,12 +4750,14 @@ function initVectorCanvas(note, cardEl) {
     }
     
     note._redoStrokes = [];
+    const isPen = e.pointerType === 'pen';
     drawingStroke = {
       color: note.brushColor || '#f0f6fc',
       width: note.brushSize || 2,
       tool: activeTool,
-      points: [{ x: coords.x, y: coords.y }]
+      points: [isPen ? { x: coords.x, y: coords.y, p: Math.round((e.pressure || 0.5) * 100) / 100 } : { x: coords.x, y: coords.y }]
     };
+    if (isPen) drawingStroke.pressure = true;
     
     note.drawing.strokes.push(drawingStroke);
     redrawVectorCanvas(canvas, note);
@@ -3469,12 +4797,23 @@ function initVectorCanvas(note, cardEl) {
       return;
     }
 
-    const lastPt = drawingStroke.points[drawingStroke.points.length - 1];
-    const distSq = (coords.x - lastPt.x) ** 2 + (coords.y - lastPt.y) ** 2;
-    if (distSq < 1.5) return;
-
-    drawingStroke.points.push({ x: coords.x, y: coords.y });
-    redrawVectorCanvas(canvas, note);
+    // Pens report many more samples than are dispatched; use them for smoother lines.
+    const samples = (e.pointerType === 'pen' && typeof e.getCoalescedEvents === 'function')
+      ? (e.getCoalescedEvents() || []) : [];
+    if (e.pointerType === 'pen') lastPenActivityAt = Date.now();
+    const sourceEvents = samples.length > 0 ? samples : [e];
+    let added = false;
+    sourceEvents.forEach(ev => {
+      const c = ev === e ? coords : getLocalSketchCoords(ev);
+      const lastPt = drawingStroke.points[drawingStroke.points.length - 1];
+      const distSq = (c.x - lastPt.x) ** 2 + (c.y - lastPt.y) ** 2;
+      if (distSq < 1.5) return;
+      const pt = { x: c.x, y: c.y };
+      if (drawingStroke.pressure) pt.p = Math.round((ev.pressure || 0.5) * 100) / 100;
+      drawingStroke.points.push(pt);
+      added = true;
+    });
+    if (added) redrawVectorCanvas(canvas, note);
   });
   
   const stopDrawing = (e) => {
@@ -3516,7 +4855,33 @@ function initVectorCanvas(note, cardEl) {
 }
 
 // --- Connections and Interactions ---
+let dragRedrawQueued = false;
+
 function initGlobalListeners() {
+  // Android fires pointercancel when the system takes over a gesture (edge swipe,
+  // scroll, palm). Without this, a note stays glued to the finger or a dangling
+  // connection line remains on the canvas.
+  document.addEventListener('pointercancel', () => {
+    if (isPanning) {
+      isPanning = false;
+      canvasContainer.style.cursor = 'grab';
+      saveToLocalStorage();
+    }
+    if (dragNode) {
+      const cardEl = document.querySelector(`.note-node[data-id="${dragNode.id}"]`);
+      if (cardEl) cardEl.style.zIndex = 5;
+      dragNode = null;
+      saveToLocalStorage();
+    }
+    if (activePortSrc) {
+      if (currentDraftConnection) {
+        currentDraftConnection.remove();
+        currentDraftConnection = null;
+      }
+      activePortSrc = null;
+    }
+  });
+
   document.addEventListener('pointerdown', (e) => {
     const port = e.target.closest('.port-output');
     if (port && state.currentView === 'canvas') {
@@ -3561,8 +4926,15 @@ function initGlobalListeners() {
         cardEl.style.left = `${dragNode.x}px`;
         cardEl.style.top = `${dragNode.y}px`;
       }
-      renderConnections();
-      renderMinimap();
+      // Redraw links/minimap at most once per frame instead of on every pointer event.
+      if (!dragRedrawQueued) {
+        dragRedrawQueued = true;
+        requestAnimationFrame(() => {
+          dragRedrawQueued = false;
+          renderConnections();
+          renderMinimap();
+        });
+      }
     }
     
     if (activePortSrc && currentDraftConnection) {
@@ -3604,7 +4976,7 @@ function initGlobalListeners() {
         
         if (srcNodeId !== destNodeId && !exists) {
           flow.connections.push({
-            id: 'conn-' + Date.now(),
+            id: genId('conn'),
             from: srcNodeId,
             to: destNodeId
           });
@@ -4148,9 +5520,7 @@ function createKanbanCardDOM(note, computed) {
   `;
   delBtn.addEventListener('click', (e) => {
     e.stopPropagation();
-    if (confirm('Delete this card?')) {
-      deleteNote(note.id);
-    }
+    deleteNote(note.id);
   });
   headerControls.appendChild(delBtn);
 
@@ -4467,7 +5837,7 @@ function setupSelectionActions() {
       editingSprintId = null;
     } else {
       const newSprint = {
-        id: 'sprint-' + Date.now(),
+        id: genId('sprint'),
         name: name,
         category: category,
         explicitNoteIds: Array.from(selectedNoteIds)
@@ -4695,11 +6065,9 @@ function buildNoteEditorBody(note, div, isModal = false, computed = null) {
   `;
   delBtn.addEventListener('click', (e) => {
     e.stopPropagation();
-    if (confirm('Delete this sticky note card?')) {
-      deleteNote(note.id);
-      if (isModal) {
-        document.getElementById('note-editor-modal').classList.add('hidden');
-      }
+    deleteNote(note.id);
+    if (isModal) {
+      document.getElementById('note-editor-modal').classList.add('hidden');
     }
   });
   controls.appendChild(delBtn);
@@ -4848,7 +6216,7 @@ function buildNoteEditorBody(note, div, isModal = false, computed = null) {
       const chip = document.createElement('span');
       chip.className = 'tag-chip';
       const isExplicit = Array.isArray(note.tags) && note.tags.includes(t);
-      chip.innerHTML = `#${escapeHTML(t)}${isExplicit ? ' <span class="tag-remove" title="Remove tag">&times;</span>' : ''}`;
+      chip.innerHTML = `#${escapeHtml(t)}${isExplicit ? ' <span class="tag-remove" title="Remove tag">&times;</span>' : ''}`;
       chip.addEventListener('click', (e) => {
         e.stopPropagation();
         if (e.target.classList.contains('tag-remove')) {
@@ -4906,6 +6274,28 @@ function buildNoteEditorBody(note, div, isModal = false, computed = null) {
 
   div.appendChild(metaBar);
 
+  const backlinks = findBacklinks(note);
+  if (backlinks.length > 0) {
+    const blBar = document.createElement('div');
+    blBar.className = 'note-backlinks';
+    const label = document.createElement('span');
+    label.className = 'note-backlinks-label';
+    label.textContent = 'Linked from:';
+    blBar.appendChild(label);
+    backlinks.forEach(src => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'backlink-chip';
+      chip.textContent = src.title || 'Untitled';
+      chip.addEventListener('click', (e) => {
+        e.stopPropagation();
+        jumpToNote(getActiveFlow().id, src.id);
+      });
+      blBar.appendChild(chip);
+    });
+    div.appendChild(blBar);
+  }
+
   // --- Image Attachments Thumbnail Strip ---
   const attachmentsStrip = document.createElement('div');
   attachmentsStrip.className = 'note-attachments-strip';
@@ -4945,10 +6335,7 @@ function buildNoteEditorBody(note, div, isModal = false, computed = null) {
 
       item.addEventListener('click', (e) => {
         e.stopPropagation();
-        const win = window.open();
-        if (win) {
-          win.document.write(`<body style="margin:0;background:#0d1117;display:flex;align-items:center;justify-content:center;min-height:100vh;"><img src="${att.dataUrl}" style="max-width:98vw;max-height:98vh;object-fit:contain;"/></body>`);
-        }
+        openAttachmentViewer(att);
       });
       attachmentsStrip.appendChild(item);
     });
@@ -5556,6 +6943,119 @@ function renderGlobalSearchResults(rawQuery) {
 
     container.appendChild(item);
   });
+}
+
+// --- Wiki links & backlinks ---
+function wikiTargetsOf(note) {
+  const out = new Set();
+  const re = /\[\[([^\]\n]{1,120})\]\]/g;
+  let m;
+  const text = String(note.content || '');
+  while ((m = re.exec(text)) !== null) out.add(m[1].trim().toLowerCase());
+  return out;
+}
+
+function findBacklinks(note) {
+  const title = String(note.title || '').trim().toLowerCase();
+  if (!title) return [];
+  const flow = getActiveFlow();
+  return flow.notes.filter(n => n.id !== note.id && wikiTargetsOf(n).has(title));
+}
+
+function jumpToNote(flowId, noteId) {
+  const flow = state.flows.find(f => f.id === flowId);
+  if (!flow) return;
+  const note = flow.notes.find(n => n.id === noteId);
+  if (!note) return;
+  const editorModal = document.getElementById('note-editor-modal');
+  if (editorModal && !editorModal.classList.contains('hidden')) closeNoteEditorModal();
+  state.activeFlowId = flowId;
+  const placement = getNoteCurrentPlacement(note, computeSprintsAndMembership(flow));
+  jumpToNoteFromSearch(flowId, noteId, placement);
+}
+
+function openWikiLink(rawTitle) {
+  const title = String(rawTitle || '').trim();
+  if (!title) return;
+  const lower = title.toLowerCase();
+  const active = getActiveFlow();
+  const ordered = [active, ...state.flows.filter(f => f.id !== active.id)];
+  for (const flow of ordered) {
+    const hit = flow.notes.find(n => String(n.title || '').trim().toLowerCase() === lower);
+    if (hit) {
+      jumpToNote(flow.id, hit.id);
+      return;
+    }
+  }
+  if (confirm(`No note titled "${title}" yet. Create it?`)) {
+    const editorModal = document.getElementById('note-editor-modal');
+    if (editorModal && !editorModal.classList.contains('hidden')) closeNoteEditorModal();
+    const created = addNoteProgrammatically({ title, contentType: 'markdown' });
+    if (created) jumpToNote(active.id, created.id);
+  }
+}
+
+function initWikiLinks() {
+  document.addEventListener('click', (e) => {
+    const link = e.target.closest && e.target.closest('.wiki-link');
+    if (!link) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openWikiLink(link.dataset.wiki);
+  }, true);
+}
+
+// Builds a note with the same defaults as the "+" button, without placement side effects.
+function addNoteProgrammatically({ title = 'New Note', content = '', contentType = 'text', attachments = [] } = {}) {
+  const flow = getActiveFlow();
+  const rect = canvasContainer.getBoundingClientRect();
+  const x = Math.round(((rect.width || window.innerWidth) / 2 - state.panX) / state.zoom) - 150;
+  const y = Math.round(((rect.height || window.innerHeight) / 2 - state.panY) / state.zoom) - 170;
+  const note = normalizeNote({
+    id: genId('note'),
+    title,
+    content,
+    contentType,
+    mdViewMode: contentType === 'markdown' ? 'preview' : 'edit',
+    bgColor: STICKY_COLORS[1].bg,
+    status: 'open',
+    attachments,
+    x,
+    y
+  });
+  flow.notes.push(note);
+  saveToLocalStorage(true);
+  if (state.currentView === 'canvas') renderCanvas();
+  else renderKanban();
+  return note;
+}
+
+function renderApp() {
+  populateFlowSelector();
+  renderSidebarFlows();
+  updateViewVisibility();
+  if (state.currentView === 'canvas') renderCanvas();
+  else renderKanban();
+  updateHistoryButtons();
+}
+
+function openAttachmentViewer(att) {
+  if (!att || !SAFE_IMAGE_DATA_URL_RE.test(att.dataUrl || '')) return;
+  const overlay = document.createElement('div');
+  overlay.className = 'attachment-viewer';
+  overlay.setAttribute('role', 'dialog');
+  const img = document.createElement('img');
+  img.src = att.dataUrl;
+  img.alt = att.name || 'Attachment';
+  overlay.appendChild(img);
+  const close = () => {
+    overlay.remove();
+    document.removeEventListener('keydown', onKey, true);
+  };
+  const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+  overlay.addEventListener('click', close);
+  document.addEventListener('keydown', onKey, true);
+  document.body.appendChild(overlay);
 }
 
 function jumpToNoteFromSearch(flowId, noteId, placement) {

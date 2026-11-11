@@ -11,3 +11,8 @@ __pycache__/
 *.pyc
 .DS_Store
 agent_conversation/
+
+# Android release signing key: NEVER commit
+keystore/
+*.jks
+*.keystore

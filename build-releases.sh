@@ -10,7 +10,7 @@ echo " Building SNotes Installers via Docker"
 echo " Output folder: ./releases/"
 echo "=========================================="
 
-if [ ! -f releases/SNotes_2.0.0_amd64.AppImage ] || [ ! -f releases/SNotes_2.0.0_x64-setup.exe ]; then
+if [ ! -f releases/SNotes_2.1.0_amd64.AppImage ] || [ ! -f releases/SNotes_2.1.0_x64-setup.exe ]; then
 docker run --rm \
   -v "$PWD:/workspace" \
   -w /workspace \
@@ -50,19 +50,19 @@ docker run --rm \
     echo "--> [3/4] Building Linux packages (.deb & AppImage)..."
     export APPIMAGE_EXTRACT_AND_RUN=1
     export NO_STRIP=true
-    if [ ! -f /workspace/releases/SNotes_2.0.0_amd64.AppImage ] || [ ! -f /workspace/releases/SNotes_2.0.0_amd64.deb ]; then
+    if [ ! -f /workspace/releases/SNotes_2.1.0_amd64.AppImage ] || [ ! -f /workspace/releases/SNotes_2.1.0_amd64.deb ]; then
       rm -rf src-tauri/target/release/bundle
       cargo tauri build --bundles deb,appimage || cargo tauri build --bundles deb
       mkdir -p /workspace/releases
-      find src-tauri/target/release/bundle -type f \( -name "*2.0.0*.AppImage" -o -name "*2.0.0*.deb" -o -name "*2.0.0*.rpm" \) -exec cp -v {} /workspace/releases/ \; || true
+      find src-tauri/target/release/bundle -type f \( -name "*2.1.0*.AppImage" -o -name "*2.1.0*.deb" -o -name "*2.1.0*.rpm" \) -exec cp -v {} /workspace/releases/ \; || true
     fi
 
     echo "--> [4/4] Building Windows NSIS Installer (.exe)..."
-    if [ ! -f /workspace/releases/SNotes_2.0.0_x64-setup.exe ]; then
+    if [ ! -f /workspace/releases/SNotes_2.1.0_x64-setup.exe ]; then
       rm -rf src-tauri/target/x86_64-pc-windows-msvc/release/bundle
       cargo tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc || \
       (sleep 3 && cargo tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc)
-      find src-tauri/target/x86_64-pc-windows-msvc/release/bundle -type f \( -name "*2.0.0*.exe" -o -name "*2.0.0*.msi" \) -exec cp -v {} /workspace/releases/ \; || true
+      find src-tauri/target/x86_64-pc-windows-msvc/release/bundle -type f \( -name "*2.1.0*.exe" -o -name "*2.1.0*.msi" \) -exec cp -v {} /workspace/releases/ \; || true
     fi
 
     chown -R "'"$(id -u):$(id -g)"'" /workspace/releases /workspace/dist /workspace/src-tauri/target || true
@@ -72,8 +72,8 @@ else
 fi
 
 if command -v flatpak >/dev/null 2>&1 && [ -f src-tauri/target/release/snotes ]; then
-  if [ ! -f releases/SNotes_2.0.0_x86_64.flatpak ]; then
-    echo "--> [5/6] Building Flatpak bundle (SNotes_2.0.0_x86_64.flatpak)..."
+  if [ ! -f releases/SNotes_2.1.0_x86_64.flatpak ]; then
+    echo "--> [5/6] Building Flatpak bundle (SNotes_2.1.0_x86_64.flatpak)..."
     rm -rf build-dir flatpak-repo
     mkdir -p build-dir/files/bin build-dir/files/share/icons/hicolor/scalable/apps build-dir/files/share/applications
     cp src-tauri/target/release/snotes build-dir/files/bin/snotes
@@ -91,15 +91,15 @@ if command -v flatpak >/dev/null 2>&1 && [ -f src-tauri/target/release/snotes ];
       --env=WEBKIT_DISABLE_DMABUF_RENDERER=1 \
       --env=WEBKIT_DISABLE_COMPOSITING_MODE=1
     flatpak build-export --disable-sandbox flatpak-repo build-dir
-    flatpak build-bundle flatpak-repo releases/SNotes_2.0.0_x86_64.flatpak com.flownotes.app
+    flatpak build-bundle flatpak-repo releases/SNotes_2.1.0_x86_64.flatpak com.flownotes.app
     rm -rf build-dir flatpak-repo
   else
     echo "--> [5/6] Flatpak bundle already built, skipping..."
   fi
 fi
 
-if [ ! -f releases/SNotes_2.0.0_android.apk ]; then
-echo "--> [6/6] Building Android APK (SNotes_2.0.0_android.apk) via Docker..."
+if [ ! -f releases/SNotes_2.1.0_android.apk ]; then
+echo "--> [6/6] Building Android APK (SNotes_2.1.0_android.apk) via Docker..."
 docker run --rm \
   -v "$PWD:/workspace" \
   -w /workspace \
@@ -136,69 +136,29 @@ docker run --rm \
       npx cap sync android
     fi
 
-    cat << '\''EOF'\'' > android/app/src/main/java/com/flownotes/app/MainActivity.java
-package com.flownotes.app;
+    node android-overrides/apply-android-overrides.js
 
-import android.os.Bundle;
-import android.webkit.WebSettings;
-import android.webkit.WebView;
-import com.getcapacitor.BridgeActivity;
-import java.io.File;
-
-public class MainActivity extends BridgeActivity {
-    private static void deleteDir(File dir) {
-        if (dir == null || !dir.exists()) return;
-        File[] children = dir.listFiles();
-        if (children != null) {
-            for (File child : children) {
-                if (child.isDirectory()) deleteDir(child);
-                else child.delete();
-            }
-        }
-        dir.delete();
-    }
-
-    @Override
-    public void onCreate(Bundle savedInstanceState) {
-        try {
-            File dataDir = getApplicationInfo().dataDir != null
-                ? new File(getApplicationInfo().dataDir)
-                : getFilesDir().getParentFile();
-            if (dataDir != null) {
-                File webviewDir = new File(dataDir, "app_webview");
-                String[] staleDirs = new String[] {
-                    "Service Worker", "CacheStorage", "Cache", "Code Cache", "GPUCache",
-                    "Default/Service Worker", "Default/CacheStorage", "Default/Cache", "Default/Code Cache", "Default/GPUCache"
-                };
-                for (String rel : staleDirs) deleteDir(new File(webviewDir, rel));
-            }
-            deleteDir(getCacheDir());
-        } catch (Exception ignored) {}
-        super.onCreate(savedInstanceState);
-        try {
-            if (getBridge() != null && getBridge().getWebView() != null) {
-                WebView webView = getBridge().getWebView();
-                webView.clearCache(true);
-                webView.getSettings().setCacheMode(WebSettings.LOAD_NO_CACHE);
-            }
-        } catch (Exception ignored) {}
-    }
-}
-EOF
-
-    sed -i "s/versionCode [0-9]\+/versionCode 4/g; s/versionName \"[^\"]*\"/versionName \"2.0.0\"/g" android/app/build.gradle || true
-    sed -i "s/gradle-8.2.1-all.zip/gradle-8.2.1-bin.zip/g; s/networkTimeout=10000/networkTimeout=120000/g" android/gradle/wrapper/gradle-wrapper.properties || true
-
-    # Copy custom app icons from src-tauri/icons/android into the Capacitor Android res folder
-    cp -rf src-tauri/icons/android/mipmap-* android/app/src/main/res/ 2>/dev/null || true
-    cp -rf src-tauri/icons/android/values/* android/app/src/main/res/values/ 2>/dev/null || true
+    # Stable release key kept in ./keystore (gitignored). Created once if missing.
+    # Back up ./keystore and put the same key in GitHub secrets so local and CI
+    # builds can update each other (see android-overrides/README.md).
+    mkdir -p /workspace/keystore
+    if [ ! -f /workspace/keystore/snotes-release.jks ]; then
+      PW=$(od -An -tx1 -N16 /dev/urandom | tr -d " \\n")
+      keytool -genkeypair -noprompt -keystore /workspace/keystore/snotes-release.jks \
+        -alias snotes -keyalg RSA -keysize 4096 -validity 36500 \
+        -storepass "$PW" -keypass "$PW" -dname "CN=SNotes, O=Evan, C=GR"
+      printf "SNOTES_KEYSTORE_PASSWORD=%s\nSNOTES_KEY_ALIAS=snotes\nSNOTES_KEY_PASSWORD=%s\n" "$PW" "$PW" > /workspace/keystore/keystore.env
+      echo "--> Created NEW release key in ./keystore — back it up now!"
+    fi
+    set -a; . /workspace/keystore/keystore.env; set +a
+    export SNOTES_KEYSTORE_PATH=/workspace/keystore/snotes-release.jks
 
     cd android
     chmod +x gradlew
-    ./gradlew assembleDebug --no-daemon || (sleep 3 && ./gradlew assembleDebug --no-daemon)
+    ./gradlew assembleRelease --no-daemon || (sleep 3 && ./gradlew assembleRelease --no-daemon)
 
-    cp -v app/build/outputs/apk/debug/app-debug.apk /workspace/releases/SNotes_2.0.0_android.apk
-    chown -R "'"$(id -u):$(id -g)"'" /workspace/releases /workspace/android /workspace/node_modules /workspace/package-lock.json || true
+    cp -v app/build/outputs/apk/release/app-release.apk /workspace/releases/SNotes_2.1.0_android.apk
+    chown -R "'"$(id -u):$(id -g)"'" /workspace/releases /workspace/android /workspace/node_modules /workspace/package-lock.json /workspace/keystore || true
   '
 else
   echo "--> [6/6] Android APK already present in ./releases/, skipping..."
