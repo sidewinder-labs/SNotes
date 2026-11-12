@@ -1216,6 +1216,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   initConnectionEditModal();
   initTrashAndHistory();
   initWikiLinks();
+  initPhoneLayout();
   populateFlowSelector();
   updateViewVisibility();
   
@@ -1526,6 +1527,193 @@ function cleanupLegacyServiceWorkers() {
       keys.forEach(k => caches.delete(k));
     }).catch(() => {});
   }
+}
+
+// --- Phone layout (screens up to 600px wide) ---
+// Tablets/desktop keep the original layout. On phones the header becomes one row,
+// Template/Theme move into the sidebar, filters fold behind a button, Kanban shows
+// one column at a time, and canvas notes become compact cards that open full screen.
+const PHONE_MQ = window.matchMedia ? window.matchMedia('(max-width: 600px)') : { matches: false };
+let phoneKanbanColumn = 'open';
+let phoneMinimapCollapsedOnce = false;
+const phoneMovables = [];
+let phoneTapStart = null;
+
+function isPhoneLayout() {
+  return Boolean(PHONE_MQ.matches);
+}
+
+function rememberMovable(el) {
+  if (el && el.parentNode) phoneMovables.push({ el, parent: el.parentNode, next: el.nextSibling });
+}
+
+function updatePhoneFilterIndicators() {
+  const canvasActive = ['filter-group-select', 'filter-status-select', 'filter-priority-select', 'filter-tag-select']
+    .some(id => { const el = document.getElementById(id); return el && el.value && el.value !== 'all'; });
+  const kanbanActive = ['kanban-priority-filter', 'kanban-tag-filter']
+    .some(id => { const el = document.getElementById(id); return el && el.value && el.value !== 'all'; });
+  const cBtn = document.getElementById('phone-canvas-filter-btn');
+  const kBtn = document.getElementById('phone-kanban-filter-btn');
+  if (cBtn) cBtn.classList.toggle('has-active', canvasActive);
+  if (kBtn) kBtn.classList.toggle('has-active', kanbanActive);
+}
+
+function makePhoneFilterButton(id, bar) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.id = id;
+  btn.className = 'btn btn-sm phone-filter-toggle';
+  btn.setAttribute('aria-expanded', 'false');
+  btn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon></svg><span>Filters</span>';
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const open = bar.classList.toggle('filters-open');
+    btn.setAttribute('aria-expanded', String(open));
+  });
+  bar.addEventListener('change', updatePhoneFilterIndicators);
+  return btn;
+}
+
+function updatePhoneKanbanTabs() {
+  const tabs = document.querySelectorAll('.kanban-phone-tab');
+  tabs.forEach(tab => {
+    const status = tab.dataset.status;
+    tab.classList.toggle('active', status === phoneKanbanColumn);
+    const countEl = document.getElementById(`count-${status}`);
+    const badge = tab.querySelector('.kanban-phone-tab-count');
+    if (badge && countEl) badge.textContent = countEl.textContent;
+  });
+  document.querySelectorAll('.kanban-board .kanban-column').forEach(col => {
+    col.classList.toggle('phone-active', col.dataset.status === phoneKanbanColumn);
+  });
+  updatePhoneFilterIndicators();
+}
+
+function setPhoneKanbanColumn(status) {
+  phoneKanbanColumn = status;
+  updatePhoneKanbanTabs();
+}
+
+function initPhoneKanbanTabs() {
+  const board = document.querySelector('#kanban-view .kanban-board');
+  if (!board || document.querySelector('.kanban-phone-tabs')) return;
+  const bar = document.createElement('div');
+  bar.className = 'kanban-phone-tabs';
+  bar.setAttribute('role', 'tablist');
+  [['open', 'Open'], ['in-progress', 'In Progress'], ['completed', 'Done']].forEach(([status, label]) => {
+    const tab = document.createElement('button');
+    tab.type = 'button';
+    tab.className = `kanban-phone-tab status-${status}`;
+    tab.dataset.status = status;
+    tab.setAttribute('role', 'tab');
+    const text = document.createElement('span');
+    text.textContent = label;
+    const count = document.createElement('span');
+    count.className = 'kanban-phone-tab-count';
+    tab.appendChild(text);
+    tab.appendChild(count);
+    tab.addEventListener('click', () => setPhoneKanbanColumn(status));
+    bar.appendChild(tab);
+  });
+  board.parentNode.insertBefore(bar, board);
+
+  // Horizontal swipe on the board switches columns.
+  const order = ['open', 'in-progress', 'completed'];
+  let start = null;
+  board.addEventListener('touchstart', (e) => {
+    if (!isPhoneLayout() || e.touches.length !== 1) { start = null; return; }
+    start = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() };
+  }, { passive: true });
+  board.addEventListener('touchend', (e) => {
+    if (!start || !isPhoneLayout()) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    const quick = Date.now() - start.t < 600;
+    start = null;
+    if (!quick || Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+    const idx = order.indexOf(phoneKanbanColumn);
+    const next = dx < 0 ? Math.min(order.length - 1, idx + 1) : Math.max(0, idx - 1);
+    if (next !== idx) setPhoneKanbanColumn(order[next]);
+  }, { passive: true });
+}
+
+function initPhoneCanvasTap() {
+  // On phones a canvas note is a compact card: a tap (not a drag/pan) opens the full-screen editor.
+  canvasContainer.addEventListener('pointerdown', (e) => {
+    phoneTapStart = isPhoneLayout() ? { x: e.clientX, y: e.clientY, t: Date.now() } : null;
+  }, true);
+  canvasContainer.addEventListener('click', (e) => {
+    if (!isPhoneLayout() || !phoneTapStart) return;
+    const moved = Math.hypot(e.clientX - phoneTapStart.x, e.clientY - phoneTapStart.y);
+    const slow = Date.now() - phoneTapStart.t > 700;
+    phoneTapStart = null;
+    if (moved > 10 || slow) return;
+    const node = e.target.closest('.note-node');
+    if (!node || e.target.closest('.port')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openNoteEditorModal([node.dataset.id]);
+  }, true);
+}
+
+function applyPhoneLayout() {
+  const phone = isPhoneLayout();
+  document.body.classList.toggle('is-phone', phone);
+
+  const tools = document.getElementById('sidebar-phone-tools');
+  if (tools) {
+    phoneMovables.forEach(m => {
+      if (phone) {
+        if (m.el.parentNode !== tools) tools.appendChild(m.el);
+      } else if (m.el.parentNode !== m.parent) {
+        m.parent.insertBefore(m.el, m.next && m.next.parentNode === m.parent ? m.next : null);
+      }
+    });
+  }
+
+  if (!phone) {
+    document.querySelectorAll('.filters-open').forEach(el => el.classList.remove('filters-open'));
+  }
+
+  // Start with the minimap minimized on phones (the user can still expand it).
+  if (phone && !phoneMinimapCollapsedOnce) {
+    phoneMinimapCollapsedOnce = true;
+    const body = document.getElementById('minimap-body');
+    const toggle = document.getElementById('minimap-toggle-btn');
+    if (body && toggle && !body.classList.contains('collapsed')) toggle.click();
+  }
+
+  updatePhoneKanbanTabs();
+  if (state.currentView === 'canvas') {
+    // Card size changes with the layout, so link endpoints must be recomputed.
+    renderConnections();
+    renderMinimap();
+  }
+}
+
+function initPhoneLayout() {
+  rememberMovable(document.getElementById('template-note-select'));
+  rememberMovable(document.getElementById('theme-switcher'));
+
+  const canvasBar = document.getElementById('canvas-filter-bar');
+  const subview = canvasBar && canvasBar.querySelector('.filter-subview');
+  if (canvasBar && subview) {
+    subview.insertAdjacentElement('afterend', makePhoneFilterButton('phone-canvas-filter-btn', canvasBar));
+  }
+  const kanbanBar = document.querySelector('.kanban-subheader');
+  const firstControls = kanbanBar && kanbanBar.querySelector('.kanban-sprint-controls');
+  if (kanbanBar && firstControls) {
+    firstControls.appendChild(makePhoneFilterButton('phone-kanban-filter-btn', kanbanBar));
+  }
+
+  initPhoneKanbanTabs();
+  initPhoneCanvasTap();
+
+  const onChange = () => applyPhoneLayout();
+  if (typeof PHONE_MQ.addEventListener === 'function') PHONE_MQ.addEventListener('change', onChange);
+  else if (typeof PHONE_MQ.addListener === 'function') PHONE_MQ.addListener(onChange);
+  applyPhoneLayout();
 }
 
 // --- Theme Switching (Dark / Light / Warm) ---
@@ -5427,6 +5615,7 @@ function renderKanban() {
   });
   
   updateFloatingSelectBar();
+  updatePhoneKanbanTabs();
 }
 
 function createKanbanCardDOM(note, computed) {
@@ -6854,6 +7043,11 @@ function initGlobalSearchModal() {
 
   const closeSearch = () => modal.classList.add('hidden');
   if (closeBtn) closeBtn.addEventListener('click', closeSearch);
+
+  // The header Search button was never wired up - only Ctrl+K opened search,
+  // which doesn't exist on a phone or tablet.
+  const openBtn = document.getElementById('open-search-btn');
+  if (openBtn) openBtn.addEventListener('click', openGlobalSearchModal);
   modal.addEventListener('click', (e) => {
     if (e.target === modal) closeSearch();
   });

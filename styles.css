@@ -2447,3 +2447,229 @@ select:focus {
   cursor: zoom-out;
 }
 .attachment-viewer img { max-width: 96vw; max-height: 96vh; object-fit: contain; }
+
+/* ===================================================================
+   PHONE LAYOUT (max-width: 600px)
+   Tablets and desktop are unaffected. JS (initPhoneLayout) adds
+   body.is-phone, the Filters buttons and the Kanban column tabs.
+   =================================================================== */
+.phone-filter-toggle,
+.kanban-phone-tabs,
+.sidebar-phone-tools {
+  display: none;
+}
+
+@media (max-width: 600px) {
+  /* --- Header: one compact row --- */
+  .app-header {
+    padding: 8px 10px;
+    padding-top: calc(8px + env(safe-area-inset-top, 0px));
+    flex-wrap: nowrap;
+    gap: 8px;
+  }
+  .logo-section { display: none; }
+  .control-section {
+    flex-wrap: nowrap;
+    width: 100%;
+    gap: 6px;
+  }
+  #toggle-sidebar-btn,
+  #open-search-btn,
+  #add-note-btn {
+    font-size: 0;
+    gap: 0;
+    padding: 0;
+    width: 40px;
+    min-width: 40px;
+    height: 40px;
+    justify-content: center;
+    flex: 0 0 auto;
+  }
+  #toggle-sidebar-btn svg,
+  #open-search-btn svg,
+  #add-note-btn svg { width: 18px; height: 18px; }
+  #flow-select {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: auto;
+    height: 40px;
+    font-size: 14px;
+    text-overflow: ellipsis;
+  }
+  .add-note-group { flex: 0 0 auto; gap: 0; }
+  .control-section > .view-switch { flex: 0 0 auto; }
+  .control-section > .view-switch .switch-btn { padding: 7px 9px; font-size: 13px; }
+
+  /* --- Sidebar: full-width drawer with its own scroll --- */
+  .flows-sidebar {
+    top: calc(64px + env(safe-area-inset-top, 0px));
+    left: 8px;
+    right: 8px;
+    width: auto;
+    max-height: calc(100dvh - 80px);
+    overflow-y: auto;
+  }
+  .flows-sidebar.collapsed { transform: translateX(-110%); }
+  .sidebar-divider.sidebar-phone-tools { display: block; }
+  div.sidebar-backup-section.sidebar-phone-tools {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .sidebar-phone-tools .template-select { width: 100%; }
+  .sidebar-phone-tools .theme-switch { align-self: flex-start; }
+
+  /* --- Filter bars: show a "Filters" button, fold the dropdowns behind it --- */
+  .phone-filter-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    position: relative;
+    flex: 0 0 auto;
+  }
+  .phone-filter-toggle.has-active::after {
+    content: '';
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--color-primary);
+  }
+  .canvas-filter-bar {
+    padding: 6px 10px;
+    flex-wrap: wrap;
+    gap: 8px;
+    justify-content: flex-start;
+  }
+  .canvas-filter-bar .filter-subview { flex: 1 1 auto; }
+  .canvas-filter-bar .filter-subview .switch-btn { flex: 1; padding: 6px 4px; font-size: 13px; }
+  .canvas-right-filters { display: none; width: 100%; }
+  .canvas-filter-bar.filters-open .canvas-right-filters {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .canvas-filter-bar.filters-open .canvas-right-filters > div {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .canvas-filter-bar.filters-open select { width: 100%; min-width: 0; }
+
+  /* --- Canvas: compact note cards (tap opens the full-screen editor) --- */
+  .note-node {
+    width: 220px !important;
+    height: auto !important;
+    min-height: 0 !important;
+  }
+  .note-node .note-toolbar,
+  .note-node .note-meta-bar,
+  .note-node .note-backlinks,
+  .note-node .note-attachments-strip,
+  .note-node .note-resize-handle,
+  .note-node .note-header-controls,
+  .note-node .text-mode-subbar,
+  .note-node .sketch-toolbar {
+    display: none !important;
+  }
+  .note-node .note-title-input { pointer-events: none; }
+  .note-node .note-body {
+    flex: none !important;
+    height: 110px !important;
+    max-height: 110px;
+    overflow: hidden;
+    pointer-events: none;
+    -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent);
+    mask-image: linear-gradient(to bottom, #000 70%, transparent);
+  }
+  .canvas-zoom-controls { left: 10px; bottom: calc(10px + env(safe-area-inset-bottom, 0px)); }
+  .canvas-minimap-panel { right: 10px; bottom: calc(10px + env(safe-area-inset-bottom, 0px)); }
+
+  /* --- Full-screen note editor --- */
+  .note-editor-container {
+    width: 100vw;
+    height: 100dvh;
+    max-width: none;
+    border-radius: 0;
+    border: none;
+    padding: 10px;
+    padding-top: calc(10px + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  }
+  .note-editor-grid {
+    flex-direction: column;
+    overflow-y: auto;
+    gap: 12px;
+  }
+  .note-editor-pane { min-height: 80dvh; }
+  .note-editor-pane .note-toolbar,
+  .note-editor-pane .note-meta-bar { flex-wrap: wrap; row-gap: 6px; }
+
+  /* --- Kanban: one column at a time with tabs --- */
+  #kanban-view { padding: 10px; }
+  .kanban-subheader {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 10px;
+    margin-bottom: 10px;
+  }
+  .kanban-subheader > .kanban-sprint-controls:first-child { width: 100%; }
+  .kanban-sprint-label { display: none; }
+  #kanban-sprint-select { min-width: 0 !important; flex: 1 1 auto; width: auto; }
+  .kanban-subheader > .kanban-sprint-controls:last-child { display: none; width: 100%; }
+  .kanban-subheader.filters-open > .kanban-sprint-controls:last-child {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .kanban-subheader.filters-open > .kanban-sprint-controls:last-child select { width: 100%; min-width: 0; }
+
+  .kanban-phone-tabs {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+  .kanban-phone-tab {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 9px 6px;
+    border-radius: 10px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-panel);
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .kanban-phone-tab.active {
+    color: var(--text-primary);
+    border-color: var(--color-primary);
+    box-shadow: inset 0 -2px 0 var(--color-primary);
+  }
+  .kanban-phone-tab-count {
+    min-width: 20px;
+    padding: 0 6px;
+    border-radius: 10px;
+    background: var(--bg-subtle);
+    font-size: 11px;
+    line-height: 18px;
+  }
+  .kanban-board {
+    grid-template-columns: 1fr;
+    gap: 0;
+    height: calc(100dvh - 210px);
+    min-height: 320px;
+  }
+  .kanban-column:not(.phone-active) { display: none; }
+  .kanban-column-header { padding: 10px 14px; }
+
+  /* --- Dialogs --- */
+  .modal-content { max-width: calc(100vw - 16px); padding: 16px; }
+  .modal-footer { flex-wrap: wrap; gap: 8px; }
+}

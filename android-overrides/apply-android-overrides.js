@@ -51,10 +51,15 @@ if (!manifest.includes('snotes-share-target')) {
 }
 
 // 3. Version + release signing (key comes from environment, never from the repo)
+// Version comes from package.json: "2.1.0" -> versionName "2.1.0", versionCode 20100.
+// versionCode must grow with every release, or Android/Play refuse the update.
+const pkgVersion = String(JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version || '0.0.0');
+const [maj, min, pat] = pkgVersion.split(/[.-]/).map(n => parseInt(n, 10) || 0);
+const versionCode = maj * 10000 + min * 100 + pat;
 let gradle = fs.readFileSync(gradlePath, 'utf8');
 gradle = gradle
-  .replace(/versionCode \d+/g, 'versionCode 5')
-  .replace(/versionName "[^"]*"/g, 'versionName "2.1.0"');
+  .replace(/versionCode \d+/g, `versionCode ${versionCode}`)
+  .replace(/versionName "[^"]*"/g, `versionName "${pkgVersion}"`);
 if (!gradle.includes('snotesRelease')) {
   gradle += `
 
@@ -104,4 +109,4 @@ if (fs.existsSync(iconSrc)) {
   }
 }
 
-console.log('[android-overrides] applied: native bridge, share target, release signing, icons');
+console.log(`[android-overrides] applied: native bridge, share target, release signing, icons (version ${pkgVersion}, code ${versionCode})`);
