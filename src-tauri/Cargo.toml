@@ -1,6 +1,6 @@
 [package]
 name = "snotes"
-version = "2.1.0"
+version = "2.2.2"
 description = "SNotes Desktop App"
 authors = ["Evan"]
 edition = "2021"

@@ -24,7 +24,9 @@ with sync_playwright() as p:
         r=route.fetch(); body=r.text().replace('<script type="module" src="app.js">','<script src="app.js">')
         route.fulfill(response=r, body=body)
     pg.route("**/index.html", fix)
-    pg.goto(url); pg.evaluate("s=>{localStorage.clear(); indexedDB.deleteDatabase('snotes'); localStorage.setItem('flow_notes_state',s)}", json.dumps(legacy)); pg.reload(); pg.wait_for_timeout(1200)
+    # Seed legacy localStorage data before the app's first run (fresh browser context = empty IndexedDB).
+    pg.context.add_init_script("if(!sessionStorage.getItem('seeded')){sessionStorage.setItem('seeded','1');localStorage.setItem('flow_notes_state', %s);}" % json.dumps(json.dumps(legacy)))
+    pg.goto(url); pg.wait_for_timeout(1200)
     check("no page errors on load", not errs, errs)
     check("all 3 notes render (tagged note no longer blanks canvas)", pg.evaluate("document.querySelectorAll('.note-node').length")==3)
     check("migrated to IndexedDB, legacy key removed", pg.evaluate("localStorage.getItem('flow_notes_state')") is None)
@@ -51,6 +53,9 @@ with sync_playwright() as p:
     pg.evaluate("redoLastChange()"); pg.wait_for_timeout(300)
     check("redo re-applies", not pg.evaluate("getActiveFlow().notes.some(n=>n.id==='n2')"))
     pg.evaluate("undoLastChange()"); pg.wait_for_timeout(300)
+    pg.click('#open-search-btn'); pg.wait_for_timeout(300)
+    check("header Search button opens search (tablet/desktop)", pg.is_visible('#global-search-input'))
+    pg.keyboard.press('Escape'); pg.wait_for_timeout(200)
     # search jump uses renderApp
     errs.clear(); pg.evaluate("jumpToNote('f1','n2')"); pg.wait_for_timeout(300)
     check("jump-to-note works (renderApp defined)", not errs, errs)

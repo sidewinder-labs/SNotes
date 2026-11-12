@@ -139,17 +139,26 @@ jobs:
             echo "::error::Missing secret ANDROID_KEYSTORE_BASE64 (see android-overrides/README.md)"
             exit 1
           fi
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/snotes-release.jks"
+          # Strip spaces/newlines/CRs that sneak in when the secret is pasted by hand.
+          if ! printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/snotes-release.jks" 2>/dev/null; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 is not valid base64. Recreate it with: base64 -w0 keystore/snotes-release.jks | gh secret set ANDROID_KEYSTORE_BASE64"
+            exit 1
+          fi
           export SNOTES_KEYSTORE_PATH="$RUNNER_TEMP/snotes-release.jks"
+          # Fail early with a clear message if the password/alias secrets don't match the key.
+          if ! keytool -list -keystore "$SNOTES_KEYSTORE_PATH" -storepass "$SNOTES_KEYSTORE_PASSWORD" -alias "$SNOTES_KEY_ALIAS" >/dev/null 2>&1; then
+            echo "::error::Keystore decoded, but ANDROID_KEYSTORE_PASSWORD or ANDROID_KEY_ALIAS does not match it."
+            exit 1
+          fi
 
           cd android
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
-          cp app/build/outputs/apk/release/app-release.apk ../SNotes_2.1.0_android.apk
+          cp app/build/outputs/apk/release/app-release.apk ../SNotes_2.2.2_android.apk
           rm -f "$SNOTES_KEYSTORE_PATH"
 
       - name: Upload Android APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: SNotes-Android-APK
-          path: SNotes_2.1.0_android.apk
+          path: SNotes_2.2.2_android.apk
