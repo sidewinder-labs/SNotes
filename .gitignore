@@ -16,3 +16,4 @@ agent_conversation/
 keystore/
 *.jks
 *.keystore
+*.b64

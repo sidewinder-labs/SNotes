@@ -1,10 +1,10 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "SNotes",
+  "productName": "SidewinderNotes",
   "version": "2.2.2",
-  "identifier": "com.flownotes.app",
+  "identifier": "dev.sidewinderlabs.notes",
   "build": {
-    "beforeBuildCommand": "mkdir -p dist && cp index.html app.js styles.css sw.js manifest.json logo.svg dist/",
+    "beforeBuildCommand": "mkdir -p dist && cp index.html privacy.html app.js styles.css sw.js manifest.json logo.svg dist/",
     "frontendDist": "../dist"
   },
   "app": {
@@ -13,7 +13,7 @@
     },
     "windows": [
       {
-        "title": "SNotes",
+        "title": "SidewinderNotes",
         "width": 1080,
         "height": 720,
         "resizable": true,
@@ -26,7 +26,7 @@
     "targets": "all",
     "category": "Productivity",
     "shortDescription": "Canvas & Kanban Note Organizer",
-    "longDescription": "SNotes is a cross-platform note-taking and organizing app combining Canvas workflows and Kanban boards.",
+    "longDescription": "SidewinderNotes is a cross-platform note-taking and organizing app combining Canvas workflows and Kanban boards.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

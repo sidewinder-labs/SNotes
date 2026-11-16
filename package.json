@@ -3,7 +3,7 @@
   "version": "2.2.2",
   "private": true,
   "scripts": {
-    "build": "mkdir -p dist && cp index.html app.js styles.css sw.js manifest.json logo.svg dist/",
+    "build": "mkdir -p dist && cp index.html privacy.html app.js styles.css sw.js manifest.json logo.svg dist/",
     "tauri": "tauri"
   },
   "devDependencies": {

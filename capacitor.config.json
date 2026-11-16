@@ -1,6 +1,6 @@
 {
-  "appId": "com.flownotes.app",
-  "appName": "SNotes",
+  "appId": "dev.sidewinderlabs.notes",
+  "appName": "SidewinderNotes",
   "webDir": "./dist",
   "bundledWebRuntime": false
 }

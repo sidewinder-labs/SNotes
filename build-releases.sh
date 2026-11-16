@@ -2,16 +2,18 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
+VERSION=$(node -p "require('./package.json').version")
 mkdir -p releases dist
-cp index.html app.js styles.css sw.js manifest.json logo.svg dist/
+cp index.html privacy.html app.js styles.css sw.js manifest.json logo.svg dist/
 
 echo "=========================================="
-echo " Building SNotes Installers via Docker"
+echo " Building SidewinderNotes v$VERSION Installers via Docker"
 echo " Output folder: ./releases/"
 echo "=========================================="
 
-if [ ! -f releases/SNotes_2.0.0_amd64.AppImage ] || [ ! -f releases/SNotes_2.0.0_x64-setup.exe ]; then
+if [ ! -f "releases/SNotes_${VERSION}_amd64.AppImage" ] || [ ! -f "releases/SNotes_${VERSION}_x64-setup.exe" ]; then
 docker run --rm \
+  -e VERSION="$VERSION" \
   -v "$PWD:/workspace" \
   -w /workspace \
   rust:1.85-bookworm \
@@ -50,19 +52,19 @@ docker run --rm \
     echo "--> [3/4] Building Linux packages (.deb & AppImage)..."
     export APPIMAGE_EXTRACT_AND_RUN=1
     export NO_STRIP=true
-    if [ ! -f /workspace/releases/SNotes_2.0.0_amd64.AppImage ] || [ ! -f /workspace/releases/SNotes_2.0.0_amd64.deb ]; then
+    if [ ! -f "/workspace/releases/SNotes_${VERSION}_amd64.AppImage" ] || [ ! -f "/workspace/releases/SNotes_${VERSION}_amd64.deb" ]; then
       rm -rf src-tauri/target/release/bundle
       cargo tauri build --bundles deb,appimage || cargo tauri build --bundles deb
       mkdir -p /workspace/releases
-      find src-tauri/target/release/bundle -type f \( -name "*2.0.0*.AppImage" -o -name "*2.0.0*.deb" -o -name "*2.0.0*.rpm" \) -exec cp -v {} /workspace/releases/ \; || true
+      find src-tauri/target/release/bundle -type f \( -name "*${VERSION}*.AppImage" -o -name "*${VERSION}*.deb" -o -name "*${VERSION}*.rpm" \) -exec cp -v {} /workspace/releases/ \; || true
     fi
 
     echo "--> [4/4] Building Windows NSIS Installer (.exe)..."
-    if [ ! -f /workspace/releases/SNotes_2.0.0_x64-setup.exe ]; then
+    if [ ! -f "/workspace/releases/SNotes_${VERSION}_x64-setup.exe" ]; then
       rm -rf src-tauri/target/x86_64-pc-windows-msvc/release/bundle
       cargo tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc || \
       (sleep 3 && cargo tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc)
-      find src-tauri/target/x86_64-pc-windows-msvc/release/bundle -type f \( -name "*2.0.0*.exe" -o -name "*2.0.0*.msi" \) -exec cp -v {} /workspace/releases/ \; || true
+      find src-tauri/target/x86_64-pc-windows-msvc/release/bundle -type f \( -name "*${VERSION}*.exe" -o -name "*${VERSION}*.msi" \) -exec cp -v {} /workspace/releases/ \; || true
     fi
 
     chown -R "'"$(id -u):$(id -g)"'" /workspace/releases /workspace/dist /workspace/src-tauri/target || true
@@ -72,8 +74,8 @@ else
 fi
 
 if command -v flatpak >/dev/null 2>&1 && [ -f src-tauri/target/release/snotes ]; then
-  if [ ! -f releases/SNotes_2.0.0_x86_64.flatpak ]; then
-    echo "--> [5/6] Building Flatpak bundle (SNotes_2.0.0_x86_64.flatpak)..."
+  if [ ! -f "releases/SNotes_${VERSION}_x86_64.flatpak" ]; then
+    echo "--> [5/6] Building Flatpak bundle (SNotes_${VERSION}_x86_64.flatpak)..."
     rm -rf build-dir flatpak-repo
     mkdir -p build-dir/files/bin build-dir/files/share/icons/hicolor/scalable/apps build-dir/files/share/applications
     cp src-tauri/target/release/snotes build-dir/files/bin/snotes
@@ -91,16 +93,17 @@ if command -v flatpak >/dev/null 2>&1 && [ -f src-tauri/target/release/snotes ];
       --env=WEBKIT_DISABLE_DMABUF_RENDERER=1 \
       --env=WEBKIT_DISABLE_COMPOSITING_MODE=1
     flatpak build-export --disable-sandbox flatpak-repo build-dir
-    flatpak build-bundle flatpak-repo releases/SNotes_2.0.0_x86_64.flatpak com.flownotes.app
+    flatpak build-bundle flatpak-repo "releases/SNotes_${VERSION}_x86_64.flatpak" com.flownotes.app
     rm -rf build-dir flatpak-repo
   else
     echo "--> [5/6] Flatpak bundle already built, skipping..."
   fi
 fi
 
-if [ ! -f releases/SNotes_2.0.0_android.apk ]; then
-echo "--> [6/6] Building Android APK (SNotes_2.0.0_android.apk) via Docker..."
+if [ ! -f "releases/SidewinderNotes_${VERSION}_android.apk" ] || [ ! -f "releases/SidewinderNotes_${VERSION}_android.aab" ]; then
+echo "--> [6/6] Building Android APK & AAB (SidewinderNotes_${VERSION}_android.{apk,aab}) via Docker..."
 docker run --rm \
+  -e VERSION="$VERSION" \
   -v "$PWD:/workspace" \
   -w /workspace \
   ubuntu:24.04 \
@@ -124,11 +127,11 @@ docker run --rm \
     mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
 
     yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
-    "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-34" "build-tools;34.0.0" >/dev/null
+    "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-35" "build-tools;35.0.0" >/dev/null
 
     npm install --no-audit --no-fund
     mkdir -p dist
-    cp index.html app.js styles.css sw.js manifest.json logo.svg dist/
+    cp index.html privacy.html app.js styles.css sw.js manifest.json logo.svg dist/
 
     if [ ! -d android ]; then
       npx cap add android
@@ -155,9 +158,10 @@ docker run --rm \
 
     cd android
     chmod +x gradlew
-    ./gradlew assembleRelease --no-daemon || (sleep 3 && ./gradlew assembleRelease --no-daemon)
+    ./gradlew assembleRelease bundleRelease --no-daemon || (sleep 3 && ./gradlew assembleRelease bundleRelease --no-daemon)
 
-    cp -v app/build/outputs/apk/release/app-release.apk /workspace/releases/SNotes_2.0.0_android.apk
+    cp -v app/build/outputs/apk/release/app-release.apk "/workspace/releases/SidewinderNotes_${VERSION}_android.apk"
+    cp -v app/build/outputs/bundle/release/app-release.aab "/workspace/releases/SidewinderNotes_${VERSION}_android.aab"
     chown -R "'"$(id -u):$(id -g)"'" /workspace/releases /workspace/android /workspace/node_modules /workspace/package-lock.json /workspace/keystore || true
   '
 else

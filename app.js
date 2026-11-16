@@ -1902,7 +1902,7 @@ function exportFlowToMarkdown() {
   const computed = computeSprintsAndMembership(flow);
   const lines = [
     `# ${flow.name}`,
-    `_Exported from SNotes v2.0 on ${new Date().toLocaleString()}_`,
+    `_Exported from SidewinderNotes on ${new Date().toLocaleString()}_`,
     ''
   ];
 
@@ -2088,7 +2088,7 @@ function saveBlobToDevice(blob, filename) {
       const base64 = String(reader.result).split(',')[1] || '';
       try {
         const res = await nativePlugin.saveFile({ name: filename, mime: blob.type || 'application/octet-stream', base64 });
-        showToast(`Saved to ${res && res.path ? res.path : 'Downloads/SNotes'}`, { type: 'success' });
+        showToast(`Saved to ${res && res.path ? res.path : 'Downloads/SidewinderNotes'}`, { type: 'success' });
       } catch (err) {
         console.error('Native save failed:', err);
         showToast(`Could not save ${filename}: ${err && err.message ? err.message : err}`, { type: 'error', duration: 9000 });
@@ -2156,7 +2156,7 @@ function loadGDriveConfig() {
     if (raw) {
       const parsed = JSON.parse(raw);
       return {
-        folderName: parsed.folderName || 'SNotes',
+        folderName: parsed.folderName || 'SidewinderNotes',
         clientId: parsed.clientId || '',
         clientSecret: parsed.clientSecret || '',
         refreshToken: parsed.refreshToken || '',
@@ -2174,7 +2174,7 @@ function loadGDriveConfig() {
     console.error('Failed to read Google Drive config:', e);
   }
   return {
-    folderName: 'SNotes',
+    folderName: 'SidewinderNotes',
     clientId: '',
     clientSecret: '',
     refreshToken: '',
@@ -2233,7 +2233,7 @@ function updateGDriveStatusUI(stateOverride = null, messageOverride = null) {
     }
   } else {
     dot.classList.add('disconnected');
-    text.textContent = messageOverride || 'Not configured (scoped to /SNotes folder)';
+    text.textContent = messageOverride || 'Not configured (scoped to /SidewinderNotes folder)';
   }
 }
 
@@ -2293,7 +2293,7 @@ async function gdriveFetch(url, options = {}, cfg = loadGDriveConfig()) {
 }
 
 async function ensureGDriveDedicatedFolder(cfg) {
-  const folderName = (cfg.folderName || 'SNotes').trim() || 'SNotes';
+  const folderName = (cfg.folderName || 'SidewinderNotes').trim() || 'SidewinderNotes';
   if (cfg.folderId) {
     const checkResp = await gdriveFetch(
       `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(cfg.folderId)}?fields=id,name,trashed`,
@@ -2705,7 +2705,7 @@ function openGDriveModal() {
   const modal = document.getElementById('gdrive-modal');
   if (!modal) return;
   const cfg = loadGDriveConfig();
-  document.getElementById('gdrive-folder-name').value = cfg.folderName || 'SNotes';
+  document.getElementById('gdrive-folder-name').value = cfg.folderName || 'SidewinderNotes';
   document.getElementById('gdrive-client-id').value = cfg.clientId || '';
   document.getElementById('gdrive-client-secret').value = cfg.clientSecret || '';
   document.getElementById('gdrive-refresh-token').value = cfg.refreshToken || '';
@@ -2853,7 +2853,7 @@ function initGoogleDriveSync() {
         localStorage.removeItem(GDRIVE_PKCE_KEY);
         if (feedback) {
           feedback.style.color = 'var(--color-success)';
-          feedback.textContent = 'Authorized! Click "Save & Test" to verify your /SNotes folder.';
+          feedback.textContent = 'Authorized! Click "Save & Test" to verify your /SidewinderNotes folder.';
         }
       } catch (err) {
         if (feedback) {
@@ -2867,7 +2867,7 @@ function initGoogleDriveSync() {
   if (saveBtn) {
     saveBtn.addEventListener('click', async () => {
       const cfg = loadGDriveConfig();
-      const newFolderName = document.getElementById('gdrive-folder-name').value.trim() || 'SNotes';
+      const newFolderName = document.getElementById('gdrive-folder-name').value.trim() || 'SidewinderNotes';
       if (newFolderName !== cfg.folderName) {
         cfg.folderId = '';
         cfg.fileId = '';
