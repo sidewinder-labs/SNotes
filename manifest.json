@@ -1,6 +1,6 @@
 {
-  "name": "SNotes Canvas & Kanban Organizer",
-  "short_name": "SNotes",
+  "name": "SidewinderNotes Canvas & Kanban Organizer",
+  "short_name": "SidewinderNotes",
   "description": "Cross-platform note-taking and organizing app featuring Canvas nodes and Kanban sprint boards.",
   "start_url": "./index.html",
   "display": "standalone",

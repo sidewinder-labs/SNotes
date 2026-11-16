@@ -112,7 +112,7 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Build Capacitor Android APK
+      - name: Build Capacitor Android APK & AAB
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           SNOTES_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -122,7 +122,10 @@ jobs:
           export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager | head -n 1)
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-          "$SDKMANAGER" "platform-tools" "platforms;android-34" "build-tools;34.0.0" >/dev/null
+          "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0" >/dev/null
+
+          VERSION=$(node -p "require('./package.json').version")
+          echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
 
           npm install
           npm run build
@@ -153,12 +156,15 @@ jobs:
 
           cd android
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
-          cp app/build/outputs/apk/release/app-release.apk ../SNotes_2.2.2_android.apk
+          ./gradlew assembleRelease bundleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk "../SidewinderNotes_${VERSION}_android.apk"
+          cp app/build/outputs/bundle/release/app-release.aab "../SidewinderNotes_${VERSION}_android.aab"
           rm -f "$SNOTES_KEYSTORE_PATH"
 
-      - name: Upload Android APK Artifact
+      - name: Upload Android APK & AAB Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: SNotes-Android-APK
-          path: SNotes_2.2.2_android.apk
+          name: SidewinderNotes-Android
+          path: |
+            SidewinderNotes_${{ env.APP_VERSION }}_android.apk
+            SidewinderNotes_${{ env.APP_VERSION }}_android.aab

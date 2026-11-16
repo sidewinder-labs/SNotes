@@ -1,4 +1,4 @@
-package com.flownotes.app;
+package dev.sidewinderlabs.notes;
 
 import android.content.Intent;
 import android.net.Uri;

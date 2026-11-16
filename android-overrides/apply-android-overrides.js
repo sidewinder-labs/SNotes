@@ -9,9 +9,11 @@ const path = require('path');
 
 const root = process.cwd();
 const androidDir = path.join(root, 'android');
-const javaDir = path.join(androidDir, 'app/src/main/java/com/flownotes/app');
+const javaDir = path.join(androidDir, 'app/src/main/java/dev/sidewinderlabs/notes');
 const manifestPath = path.join(androidDir, 'app/src/main/AndroidManifest.xml');
 const gradlePath = path.join(androidDir, 'app/build.gradle');
+const variablesPath = path.join(androidDir, 'variables.gradle');
+const propsPath = path.join(androidDir, 'gradle.properties');
 const wrapperPath = path.join(androidDir, 'gradle/wrapper/gradle-wrapper.properties');
 const here = path.join(root, 'android-overrides');
 
@@ -88,7 +90,20 @@ if (System.getenv("SNOTES_KEYSTORE_PATH")) {
 }
 fs.writeFileSync(gradlePath, gradle);
 
-// 4. Gradle wrapper tweaks (previously inline sed in the build scripts)
+// 4. Target API 35 (Android 15) for Google Play Store compliance + Gradle wrapper tweaks
+if (fs.existsSync(variablesPath)) {
+  const vars = fs.readFileSync(variablesPath, 'utf8')
+    .replace(/compileSdkVersion\s*=\s*\d+/g, 'compileSdkVersion = 35')
+    .replace(/targetSdkVersion\s*=\s*\d+/g, 'targetSdkVersion = 35');
+  fs.writeFileSync(variablesPath, vars);
+}
+if (fs.existsSync(propsPath)) {
+  let props = fs.readFileSync(propsPath, 'utf8');
+  if (!props.includes('suppressUnsupportedCompileSdk')) {
+    props += '\nandroid.suppressUnsupportedCompileSdk=35\n';
+    fs.writeFileSync(propsPath, props);
+  }
+}
 if (fs.existsSync(wrapperPath)) {
   const w = fs.readFileSync(wrapperPath, 'utf8')
     .replace('gradle-8.2.1-all.zip', 'gradle-8.2.1-bin.zip')

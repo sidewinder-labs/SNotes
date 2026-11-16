@@ -1,4 +1,4 @@
-package com.flownotes.app;
+package dev.sidewinderlabs.notes;
 
 import android.content.ContentValues;
 import android.net.Uri;
@@ -46,16 +46,16 @@ public class SNotesNativePlugin extends Plugin {
                 ContentValues values = new ContentValues();
                 values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
                 values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
-                values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/SNotes");
+                values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/SidewinderNotes");
                 Uri uri = getContext().getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
                 if (uri == null) throw new Exception("could not create file in Downloads");
                 try (OutputStream os = getContext().getContentResolver().openOutputStream(uri)) {
                     if (os == null) throw new Exception("could not open file for writing");
                     os.write(data);
                 }
-                where = "Downloads/SNotes/" + name;
+                where = "Downloads/SidewinderNotes/" + name;
             } else {
-                File dir = new File(getContext().getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "SNotes");
+                File dir = new File(getContext().getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "SidewinderNotes");
                 if (!dir.exists() && !dir.mkdirs()) throw new Exception("could not create folder");
                 File f = new File(dir, name);
                 try (FileOutputStream fos = new FileOutputStream(f)) {

@@ -7,7 +7,7 @@
        the desktop build gets a strict script-src from tauri.conf.json. connect-src/img-src still
        stop injected code from sending tokens anywhere except Google. -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://www.googleapis.com https://oauth2.googleapis.com ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; form-action 'none'">
-  <title>SNotes - Canvas & Kanban Organizer</title>
+  <title>SidewinderNotes - Canvas & Kanban Organizer</title>
   <link rel="stylesheet" href="styles.css">
   <link rel="manifest" href="manifest.json">
   <meta name="theme-color" content="#58a6ff">
@@ -23,7 +23,7 @@
         <svg class="logo-icon" viewBox="0 0 24 24">
           <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" />
         </svg>
-        <h1>FlowNotes</h1>
+        <h1>SidewinderNotes</h1>
       </div>
       
       <div class="control-section">
@@ -209,9 +209,9 @@
           <span class="sidebar-subtitle">Google Drive Sync</span>
           <span id="gdrive-status-dot" class="gdrive-status-dot disconnected" title="Disconnected"></span>
         </div>
-        <div id="gdrive-status-text" class="gdrive-status-text">Not configured (scoped to /SNotes folder)</div>
+        <div id="gdrive-status-text" class="gdrive-status-text">Not configured (scoped to /SidewinderNotes folder)</div>
         <div class="sidebar-backup-actions">
-          <button id="gdrive-push-btn" class="btn btn-sm" title="Upload workspace to Google Drive /SNotes folder">
+          <button id="gdrive-push-btn" class="btn btn-sm" title="Upload workspace to Google Drive /SidewinderNotes folder">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
               <polyline points="17 8 12 3 7 8"/>
@@ -219,7 +219,7 @@
             </svg>
             Push
           </button>
-          <button id="gdrive-pull-btn" class="btn btn-sm" title="Download workspace from Google Drive /SNotes folder">
+          <button id="gdrive-pull-btn" class="btn btn-sm" title="Download workspace from Google Drive /SidewinderNotes folder">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
               <polyline points="7 10 12 15 17 10"/>
@@ -465,12 +465,12 @@
     <div class="modal-content glass gdrive-modal-content">
       <h3>Google Drive Folder Sync</h3>
       <p class="gdrive-scope-note">
-        Uses least-privilege scope <code>https://www.googleapis.com/auth/drive.file</code> — SNotes can <strong>only</strong> create, read, update, and delete files inside its own dedicated <strong>SNotes</strong> folder and has zero access to any other files in your Google Drive.
+        Uses least-privilege scope <code>https://www.googleapis.com/auth/drive.file</code> — SidewinderNotes can <strong>only</strong> create, read, update, and delete files inside its own dedicated <strong>SidewinderNotes</strong> folder and has zero access to any other files in your Google Drive.
       </p>
 
       <div class="form-group">
         <label for="gdrive-folder-name">Dedicated Google Drive Folder Name</label>
-        <input type="text" id="gdrive-folder-name" value="SNotes" placeholder="SNotes">
+        <input type="text" id="gdrive-folder-name" value="SidewinderNotes" placeholder="SidewinderNotes">
       </div>
 
       <div class="form-group">
@@ -508,7 +508,7 @@
 
       <div class="modal-footer gdrive-modal-footer">
         <div class="gdrive-modal-left-actions">
-          <button id="gdrive-delete-remote-btn" class="btn btn-sm btn-danger" type="button" title="Delete snotes-workspace.json from the SNotes folder in Google Drive">Delete Cloud File</button>
+          <button id="gdrive-delete-remote-btn" class="btn btn-sm btn-danger" type="button" title="Delete snotes-workspace.json from the SidewinderNotes folder in Google Drive">Delete Cloud File</button>
           <button id="gdrive-disconnect-btn" class="btn btn-sm" type="button">Disconnect</button>
         </div>
         <div class="gdrive-modal-right-actions">
