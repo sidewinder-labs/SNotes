@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "build": "mkdir -p dist && cp index.html privacy.html app.js styles.css sw.js manifest.json logo.svg dist/",
+    "build:web": "rm -rf dist-web && mkdir -p dist-web/app dist-web/assets && cp landing.html dist-web/index.html && cp privacy.html logo.svg dist-web/ && cp store-assets/demo.gif store-assets/screenshots/*.png dist-web/assets/ && cp index.html privacy.html app.js styles.css sw.js manifest.json logo.svg dist-web/app/",
     "tauri": "tauri"
   },
   "devDependencies": {
