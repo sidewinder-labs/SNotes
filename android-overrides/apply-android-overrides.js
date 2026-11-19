@@ -9,7 +9,7 @@ const path = require('path');
 
 const root = process.cwd();
 const androidDir = path.join(root, 'android');
-const javaDir = path.join(androidDir, 'app/src/main/java/dev/sidewinderlabs/notes');
+const javaDir = path.join(androidDir, 'app/src/main/java/notes/sidewinderlabs/dev');
 const manifestPath = path.join(androidDir, 'app/src/main/AndroidManifest.xml');
 const gradlePath = path.join(androidDir, 'app/build.gradle');
 const variablesPath = path.join(androidDir, 'variables.gradle');
@@ -90,17 +90,21 @@ if (System.getenv("SNOTES_KEYSTORE_PATH")) {
 }
 fs.writeFileSync(gradlePath, gradle);
 
-// 4. Target API 35 (Android 15) for Google Play Store compliance + Gradle wrapper tweaks
+// 4. API levels (minSdk 24 for Play automatic protection, targetSdk 36 for Play Store) + Gradle wrapper tweaks
 if (fs.existsSync(variablesPath)) {
   const vars = fs.readFileSync(variablesPath, 'utf8')
-    .replace(/compileSdkVersion\s*=\s*\d+/g, 'compileSdkVersion = 35')
-    .replace(/targetSdkVersion\s*=\s*\d+/g, 'targetSdkVersion = 35');
+    .replace(/minSdkVersion\s*=\s*\d+/g, 'minSdkVersion = 24')
+    .replace(/compileSdkVersion\s*=\s*\d+/g, 'compileSdkVersion = 36')
+    .replace(/targetSdkVersion\s*=\s*\d+/g, 'targetSdkVersion = 36');
   fs.writeFileSync(variablesPath, vars);
 }
 if (fs.existsSync(propsPath)) {
   let props = fs.readFileSync(propsPath, 'utf8');
   if (!props.includes('suppressUnsupportedCompileSdk')) {
-    props += '\nandroid.suppressUnsupportedCompileSdk=35\n';
+    props += '\nandroid.suppressUnsupportedCompileSdk=36\n';
+    fs.writeFileSync(propsPath, props);
+  } else {
+    props = props.replace(/android\.suppressUnsupportedCompileSdk=\d+/g, 'android.suppressUnsupportedCompileSdk=36');
     fs.writeFileSync(propsPath, props);
   }
 }
