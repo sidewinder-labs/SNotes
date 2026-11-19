@@ -1,5 +1,5 @@
 {
-  "appId": "dev.sidewinderlabs.notes",
+  "appId": "notes.sidewinderlabs.dev",
   "appName": "SidewinderNotes",
   "webDir": "./dist",
   "bundledWebRuntime": false

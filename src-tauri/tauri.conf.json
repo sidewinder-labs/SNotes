@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "SidewinderNotes",
-  "version": "2.2.2",
-  "identifier": "dev.sidewinderlabs.notes",
+  "version": "2.2.3",
+  "identifier": "notes.sidewinderlabs.dev",
   "build": {
     "beforeBuildCommand": "mkdir -p dist && cp index.html privacy.html app.js styles.css sw.js manifest.json logo.svg dist/",
     "frontendDist": "../dist"

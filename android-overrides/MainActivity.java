@@ -1,4 +1,4 @@
-package dev.sidewinderlabs.notes;
+package notes.sidewinderlabs.dev;
 
 import android.content.Intent;
 import android.net.Uri;

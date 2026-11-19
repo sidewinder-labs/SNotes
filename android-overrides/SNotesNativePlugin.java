@@ -1,4 +1,4 @@
-package dev.sidewinderlabs.notes;
+package notes.sidewinderlabs.dev;
 
 import android.content.ContentValues;
 import android.net.Uri;
