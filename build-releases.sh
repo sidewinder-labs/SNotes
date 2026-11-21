@@ -74,15 +74,16 @@ else
 fi
 
 if command -v flatpak >/dev/null 2>&1 && [ -f src-tauri/target/release/snotes ]; then
-  if [ ! -f "releases/SNotes_${VERSION}_x86_64.flatpak" ]; then
-    echo "--> [5/6] Building Flatpak bundle (SNotes_${VERSION}_x86_64.flatpak)..."
+  if [ ! -f "releases/SidewinderNotes_${VERSION}_x86_64.flatpak" ]; then
+    echo "--> [5/7] Building Flatpak bundle (SidewinderNotes_${VERSION}_x86_64.flatpak)..."
     rm -rf build-dir flatpak-repo
-    mkdir -p build-dir/files/bin build-dir/files/share/icons/hicolor/scalable/apps build-dir/files/share/applications
+    mkdir -p build-dir/files/bin build-dir/files/share/icons/hicolor/scalable/apps build-dir/files/share/applications build-dir/files/share/metainfo
     cp src-tauri/target/release/snotes build-dir/files/bin/snotes
     chmod 755 build-dir/files/bin/snotes
-    cp logo.svg build-dir/files/share/icons/hicolor/scalable/apps/com.flownotes.app.svg
-    cp com.flownotes.app.desktop build-dir/files/share/applications/com.flownotes.app.desktop
-    printf "[Application]\nname=com.flownotes.app\nruntime=org.gnome.Platform/x86_64/50\nsdk=org.gnome.Sdk/x86_64/50\ncommand=snotes\n" > build-dir/metadata
+    cp logo.svg build-dir/files/share/icons/hicolor/scalable/apps/dev.sidewinderlabs.notes.svg
+    cp dev.sidewinderlabs.notes.desktop build-dir/files/share/applications/dev.sidewinderlabs.notes.desktop
+    cp dev.sidewinderlabs.notes.metainfo.xml build-dir/files/share/metainfo/dev.sidewinderlabs.notes.metainfo.xml
+    printf "[Application]\nname=dev.sidewinderlabs.notes\nruntime=org.gnome.Platform/x86_64/50\nsdk=org.gnome.Sdk/x86_64/50\ncommand=snotes\n" > build-dir/metadata
     flatpak build-finish build-dir \
       --command=snotes \
       --share=ipc \
@@ -93,11 +94,22 @@ if command -v flatpak >/dev/null 2>&1 && [ -f src-tauri/target/release/snotes ];
       --env=WEBKIT_DISABLE_DMABUF_RENDERER=1 \
       --env=WEBKIT_DISABLE_COMPOSITING_MODE=1
     flatpak build-export --disable-sandbox flatpak-repo build-dir
-    flatpak build-bundle flatpak-repo "releases/SNotes_${VERSION}_x86_64.flatpak" com.flownotes.app
+    flatpak build-bundle flatpak-repo "releases/SidewinderNotes_${VERSION}_x86_64.flatpak" dev.sidewinderlabs.notes
     rm -rf build-dir flatpak-repo
   else
-    echo "--> [5/6] Flatpak bundle already built, skipping..."
+    echo "--> [5/7] Flatpak bundle already built, skipping..."
   fi
+fi
+
+if [ -f src-tauri/target/release/snotes ] && [ ! -f "releases/SidewinderNotes_${VERSION}_amd64.snap" ]; then
+  echo "--> [6/7] Building Snap package (SidewinderNotes_${VERSION}_amd64.snap) via Docker..."
+  docker run --rm \
+    -v "$PWD:/project" \
+    -w /project \
+    ghcr.io/canonical/snapcraft:8_core22 \
+    pack --destructive-mode
+  mv -v sidewindernotes_*.snap "releases/SidewinderNotes_${VERSION}_amd64.snap"
+  rm -rf parts stage prime
 fi
 
 if [ ! -f "releases/SidewinderNotes_${VERSION}_android.apk" ] || [ ! -f "releases/SidewinderNotes_${VERSION}_android.aab" ]; then

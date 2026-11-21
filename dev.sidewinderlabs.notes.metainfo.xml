@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.sidewinderlabs.notes</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>SidewinderNotes</name>
+  <summary>Visual Canvas &amp; Kanban note organizer</summary>
+  <developer id="dev.sidewinderlabs">
+    <name>Sidewinder Labs</name>
+  </developer>
+  <description>
+    <p>SidewinderNotes is a local-first note-taking and productivity workspace that combines infinite Canvas flows with structured Kanban sprint boards.</p>
+    <ul>
+      <li>Infinite Canvas &amp; Flows with labeled arrows and live minimap</li>
+      <li>Kanban sprint boards with Sprints, Backlog, Archive, priorities, tags, and due dates</li>
+      <li>Markdown, interactive checklists, SQL syntax highlighting, [[Wiki Links]], and vector Draw mode</li>
+      <li>Local-first IndexedDB storage with optional Google Drive sync</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">dev.sidewinderlabs.notes.desktop</launchable>
+  <url type="homepage">https://notes.sidewinderlabs.dev</url>
+  <url type="bugtracker">https://github.com/sidewinder-labs/SNotes/issues</url>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="2.2.4" date="2026-11-21" />
+  </releases>
+</component>

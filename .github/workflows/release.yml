@@ -75,15 +75,48 @@ jobs:
           releaseDraft: false
           prerelease: false
 
+      - name: Build Flatpak bundle (.flatpak)
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get install -y flatpak
+          VERSION=$(node -p "require('./package.json').version")
+          rm -rf build-dir flatpak-repo
+          mkdir -p build-dir/files/bin build-dir/files/share/icons/hicolor/scalable/apps build-dir/files/share/applications build-dir/files/share/metainfo
+          cp src-tauri/target/release/snotes build-dir/files/bin/snotes
+          cp logo.svg build-dir/files/share/icons/hicolor/scalable/apps/dev.sidewinderlabs.notes.svg
+          cp dev.sidewinderlabs.notes.desktop build-dir/files/share/applications/dev.sidewinderlabs.notes.desktop
+          cp dev.sidewinderlabs.notes.metainfo.xml build-dir/files/share/metainfo/dev.sidewinderlabs.notes.metainfo.xml
+          printf "[Application]\nname=dev.sidewinderlabs.notes\nruntime=org.gnome.Platform/x86_64/50\nsdk=org.gnome.Sdk/x86_64/50\ncommand=snotes\n" > build-dir/metadata
+          flatpak build-finish build-dir \
+            --command=snotes \
+            --share=ipc --socket=wayland --socket=fallback-x11 --device=dri --share=network \
+            --env=WEBKIT_DISABLE_DMABUF_RENDERER=1 --env=WEBKIT_DISABLE_COMPOSITING_MODE=1
+          flatpak build-export --disable-sandbox flatpak-repo build-dir
+          flatpak build-bundle flatpak-repo "SidewinderNotes_${VERSION}_x86_64.flatpak" dev.sidewinderlabs.notes
+          rm -rf build-dir flatpak-repo
+
+      - name: Build Snap package (.snap)
+        if: matrix.platform == 'ubuntu-22.04'
+        uses: snapcore/action-build@v1
+        id: snapcraft
+
+      - name: Rename Snap artifact
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          mv "${{ steps.snapcraft.outputs.snap }}" "SidewinderNotes_${VERSION}_amd64.snap"
+
       - name: Upload Linux Installers as Workflow Artifacts
         if: matrix.platform == 'ubuntu-22.04'
         uses: actions/upload-artifact@v4
         with:
-          name: SNotes-Linux-Installers
+          name: SidewinderNotes-Linux-Installers
           path: |
             src-tauri/target/release/bundle/appimage/*.AppImage
             src-tauri/target/release/bundle/deb/*.deb
             src-tauri/target/release/bundle/rpm/*.rpm
+            SidewinderNotes_*_x86_64.flatpak
+            SidewinderNotes_*_amd64.snap
 
       - name: Upload Windows Installers as Workflow Artifacts
         if: matrix.platform == 'windows-latest'

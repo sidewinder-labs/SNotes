@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=SidewinderNotes
+Comment=Visual Canvas & Kanban note organizer
+Exec=snotes
+Icon=dev.sidewinderlabs.notes
+Terminal=false
+Type=Application
+Categories=Office;Utility;
+Keywords=notes;kanban;canvas;markdown;productivity;
+StartupWMClass=SidewinderNotes

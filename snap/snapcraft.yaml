@@ -1,0 +1,49 @@
+name: sidewindernotes
+base: core22
+version: '2.2.4'
+summary: Visual Canvas & Kanban note organizer
+description: |
+  SidewinderNotes is a local-first note-taking and productivity workspace that
+  combines freeform visual Canvas flows with structured Kanban sprint boards,
+  Markdown checklists, SQL snippets, vector Draw mode, and optional Google Drive sync.
+
+grade: stable
+confinement: strict
+
+architectures:
+  - build-on: amd64
+
+apps:
+  sidewindernotes:
+    command: bin/snotes
+    desktop: share/applications/dev.sidewinderlabs.notes.desktop
+    environment:
+      WEBKIT_DISABLE_DMABUF_RENDERER: '1'
+      WEBKIT_DISABLE_COMPOSITING_MODE: '1'
+    plugs:
+      - desktop
+      - desktop-legacy
+      - wayland
+      - x11
+      - opengl
+      - gsettings
+      - network
+      - home
+
+parts:
+  sidewindernotes:
+    plugin: dump
+    source: .
+    stage-packages:
+      - libwebkit2gtk-4.1-0
+      - libayatana-appindicator3-1
+    organize:
+      src-tauri/target/release/snotes: bin/snotes
+      dev.sidewinderlabs.notes.desktop: share/applications/dev.sidewinderlabs.notes.desktop
+      logo.svg: share/icons/hicolor/scalable/apps/dev.sidewinderlabs.notes.svg
+    prime:
+      - bin/snotes
+      - share/applications/dev.sidewinderlabs.notes.desktop
+      - share/icons/hicolor/scalable/apps/dev.sidewinderlabs.notes.svg
+      - usr/lib/*
+      - usr/share/*

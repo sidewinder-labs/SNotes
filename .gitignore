@@ -8,6 +8,10 @@ src-tauri/gen/
 .flatpak-builder/
 build-dir/
 flatpak-repo/
+parts/
+stage/
+prime/
+*.snap
 __pycache__/
 *.pyc
 .DS_Store
