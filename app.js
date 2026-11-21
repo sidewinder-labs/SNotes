@@ -4102,7 +4102,7 @@ function openConnectionEditModal(conn) {
 function renderConnections() {
   const flow = getActiveFlow();
   
-  const paths = connectionsSvg.querySelectorAll('path:not([id]):not(.active-drag), g.conn-label-group');
+  const paths = connectionsSvg.querySelectorAll(':scope > path:not([id]):not(.active-drag), :scope > g.conn-label-group');
   paths.forEach(p => p.remove());
   
   const visibleIds = window.visibleNoteIdsOnCanvas || new Set(flow.notes.map(n => n.id));
@@ -4184,8 +4184,9 @@ function getPortCanvasCoords(portElement) {
   const noteId = node.dataset.id;
   const flow = getActiveFlow();
   const note = flow.notes.find(n => n.id === noteId);
-  const w = (note && note.width) || 300;
-  const h = (note && note.collapsed) ? 40 : ((note && note.height) || 340);
+  // Use actual rendered DOM dimensions so compact phone cards and resized/collapsed notes align accurately.
+  const w = node.offsetWidth || (note && note.width) || 300;
+  const h = node.offsetHeight || ((note && note.collapsed) ? 40 : ((note && note.height) || 340));
   
   const isInput = portElement.classList.contains('port-input');
   const portX = note.x + (isInput ? 0 : w);
