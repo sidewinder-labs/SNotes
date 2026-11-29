@@ -2,8 +2,6 @@ name: Build & Release SNotes
 
 on:
   push:
-    branches:
-      - main
     tags:
       - 'v*'
   workflow_dispatch:
@@ -29,12 +27,12 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
-          node-version: 20
+          node-version: 24
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -108,9 +106,10 @@ jobs:
 
       - name: Upload Linux Installers as Workflow Artifacts
         if: matrix.platform == 'ubuntu-22.04'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: SidewinderNotes-Linux-Installers
+          retention-days: 7
           path: |
             src-tauri/target/release/bundle/appimage/*.AppImage
             src-tauri/target/release/bundle/deb/*.deb
@@ -120,9 +119,10 @@ jobs:
 
       - name: Upload Windows Installers as Workflow Artifacts
         if: matrix.platform == 'windows-latest'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: SNotes-Windows-Installers
+          retention-days: 7
           path: |
             src-tauri/target/release/bundle/nsis/*-setup.exe
             src-tauri/target/release/bundle/msi/*.msi
@@ -132,15 +132,15 @@ jobs:
     name: Build Android (APK)
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
-          node-version: 20
+          node-version: 24
 
       - name: Setup Java 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
@@ -195,9 +195,10 @@ jobs:
           rm -f "$SNOTES_KEYSTORE_PATH"
 
       - name: Upload Android APK & AAB Artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: SidewinderNotes-Android
+          retention-days: 7
           path: |
             SidewinderNotes_${{ env.APP_VERSION }}_android.apk
             SidewinderNotes_${{ env.APP_VERSION }}_android.aab
