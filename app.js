@@ -66,6 +66,7 @@ const BRUSH_SIZES = [1, 2, 4, 8, 14];
 // Active dragging states
 let dragNode = null;
 let dragNodeOffset = { x: 0, y: 0 };
+let pendingDragNode = null;
 let isPanning = false;
 let panStart = { x: 0, y: 0 };
 let panOffset = { x: 0, y: 0 };
@@ -3327,9 +3328,10 @@ function initCanvasListeners() {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     const isHeader = e.target.closest('.note-header') || e.target.closest('.drag-handle');
     const isPort = e.target.closest('.port');
+    const isPhoneCard = isPhoneLayout() && Boolean(e.target.closest('.note-node'));
     const isControl = e.target.closest('button') || e.target.closest('select') || e.target.closest('input') || e.target.closest('textarea') || e.target.closest('.color-picker-popover') || e.target.closest('.sketch-canvas') || e.target.closest('.markdown-preview-pane');
     
-    if (!isHeader && !isPort && !isControl) {
+    if (!isHeader && !isPort && !isControl && !isPhoneCard) {
       isPanning = true;
       canvasContainer.style.cursor = 'grabbing';
       panStart.x = e.clientX;
@@ -3346,6 +3348,7 @@ function initCanvasListeners() {
       e.preventDefault();
       isCanvasPinching = true;
       isPanning = false;
+      pendingDragNode = null;
       if (dragNode) {
         const cardEl = document.querySelector(`.note-node[data-id="${dragNode.id}"]`);
         if (cardEl) cardEl.style.zIndex = 5;
@@ -4278,13 +4281,42 @@ function createNoteDOMNode(note, computed) {
 
   header.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
-    if (e.target.closest('button') || e.target.closest('select') || e.target.closest('input')) return;
+    if (e.target.closest('button') || e.target.closest('select')) return;
+    if (e.target.closest('input')) {
+      // Allow dragging from the title bar once moved >6px; a simple tap still focuses the title.
+      pendingDragNode = {
+        note,
+        div,
+        startX: e.clientX,
+        startY: e.clientY,
+        offsetX: e.clientX - note.x * state.zoom,
+        offsetY: e.clientY - note.y * state.zoom,
+        threshold: 6
+      };
+      return;
+    }
     e.preventDefault();
     
     dragNode = note;
     dragNodeOffset.x = e.clientX - note.x * state.zoom;
     dragNodeOffset.y = e.clientY - note.y * state.zoom;
     div.style.zIndex = 1000;
+  });
+
+  // On phones, allow dragging a compact card from anywhere on the card (taps <8px still open the editor).
+  div.addEventListener('pointerdown', (e) => {
+    if (!isPhoneLayout()) return;
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    if (e.target.closest('.port') || e.target.closest('button')) return;
+    pendingDragNode = {
+      note,
+      div,
+      startX: e.clientX,
+      startY: e.clientY,
+      offsetX: e.clientX - note.x * state.zoom,
+      offsetY: e.clientY - note.y * state.zoom,
+      threshold: 8
+    };
   });
 
   // Double-clicking header collapses / expands the note on the Canvas
@@ -5056,6 +5088,7 @@ function initGlobalListeners() {
       canvasContainer.style.cursor = 'grab';
       saveToLocalStorage();
     }
+    pendingDragNode = null;
     if (dragNode) {
       const cardEl = document.querySelector(`.note-node[data-id="${dragNode.id}"]`);
       if (cardEl) cardEl.style.zIndex = 5;
@@ -5100,6 +5133,21 @@ function initGlobalListeners() {
       updateCanvasTransform();
     }
     
+    if (pendingDragNode && !dragNode && !isCanvasPinching && state.currentView === 'canvas') {
+      const moved = Math.hypot(e.clientX - pendingDragNode.startX, e.clientY - pendingDragNode.startY);
+      if (moved >= pendingDragNode.threshold) {
+        if (document.activeElement && document.activeElement.tagName === 'INPUT') {
+          document.activeElement.blur();
+        }
+        phoneTapStart = null;
+        dragNode = pendingDragNode.note;
+        dragNodeOffset.x = pendingDragNode.offsetX;
+        dragNodeOffset.y = pendingDragNode.offsetY;
+        pendingDragNode.div.style.zIndex = 1000;
+        pendingDragNode = null;
+      }
+    }
+
     if (dragNode && state.currentView === 'canvas') {
       const dx = e.clientX - dragNodeOffset.x;
       const dy = e.clientY - dragNodeOffset.y;
@@ -5143,6 +5191,7 @@ function initGlobalListeners() {
       saveToLocalStorage();
     }
     
+    pendingDragNode = null;
     if (dragNode) {
       const cardEl = document.querySelector(`.note-node[data-id="${dragNode.id}"]`);
       if (cardEl) {
