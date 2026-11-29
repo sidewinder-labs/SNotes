@@ -1,6 +1,7 @@
 {
   "name": "snotes",
   "version": "2.2.5",
+  "license": "AGPL-3.0-or-later",
   "private": true,
   "scripts": {
     "build": "mkdir -p dist && cp index.html privacy.html app.js styles.css sw.js manifest.json logo.svg dist/",
